@@ -273,15 +273,20 @@ async function refresh() {
 
     try {
         const schemas = [
-            ...new Set([SUBSTRATE,CUT,...Object.values(OPERATIONS).flat()])
+            ...new Set([CUT,...Object.values(OPERATIONS).flat()])
         ];
-        const results = await Promise.all([
-            ...schemas.map(archives),
-            allEntries()
+        const [lifecycle, results] = await Promise.all([
+            PdiSampleLifecycle.load(API),
+            Promise.all([...schemas.map(archives), allEntries()])
         ]);
         const catalog = new Map(
             schemas.map((schema,index) => [schema,results[index]])
         );
+
+        catalog.set(SUBSTRATE, lifecycle.samples
+            .filter(e => e.data.m_def === SUBSTRATE)
+            .map(e => ({id:e.entry_id, data:e.data,
+                metadata:{upload_id:e.upload_id, entry_name:e.entry_name}})));
 
         const uploadByEntry = new Map(
             results[results.length - 1]
@@ -326,7 +331,8 @@ async function refresh() {
             .filter(sub =>
                 sub.data.m_def === SUBSTRATE &&
                 sub.data.grown !== true &&
-                !cutParents.has(sub.id)
+                !cutParents.has(sub.id) &&
+                !lifecycle.consumed.has(sub.id)
             ).map(sub => {
                 const ancestry = ancestorsOf(sub.id,parents);
                 const status = {};
@@ -363,6 +369,34 @@ async function refresh() {
             box.appendChild(renderMaterial(name,list));
         }
         if (!materials.size) box.textContent = 'No available substrates found.';
+        const stackBox = el('startingStacks');
+        stackBox.replaceChildren();
+        const startingStacks = lifecycle.samples.filter(entry =>
+            entry.data.m_def === PdiSampleLifecycle.STACK &&
+            lifecycle.available(entry) &&
+            lifecycle.isStartingStack(entry.entry_id)
+        ).map(entry => {
+            const ancestry = lifecycle.ancestry(entry.entry_id);
+            const status = {};
+            for (const [key, ids] of Object.entries(operations)) {
+                status[key] = [...ancestry].some(id => ids.has(id));
+            }
+            const fields = lifecycle.rootFields(entry);
+            return {
+                id: entry.entry_id, uploadId: entry.upload_id,
+                name: entry.data.lab_id || entry.data.name || entry.entry_id,
+                material: materialOf(fields), size: sizeOf(fields.geometry),
+                ...status, processed: entry.data.processed === true ||
+                    Object.values(status).some(Boolean)
+            };
+        });
+        if (startingStacks.length) {
+            stackBox.appendChild(renderMaterial('Thin Film Stack', startingStacks));
+        } else {
+            stackBox.textContent = 'No available Thin Film Stacks without a linked growth output.';
+        }
+        show('startingStackCount', startingStacks.length);
+
 
         show('total',samples.length);
         show('processed',samples.filter(s => s.processed).length);

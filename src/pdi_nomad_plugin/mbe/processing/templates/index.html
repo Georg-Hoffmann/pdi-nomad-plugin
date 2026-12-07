@@ -19,7 +19,13 @@
     <div class="layout">
         <section class="panel">
             <h2>Select substrates</h2>
-            <label for="substrateSearch">Substrate ID / search</label>
+            <label for="sampleTypeFilter">Sample type</label>
+            <select id="sampleTypeFilter">
+                <option value="">All samples</option>
+                <option value="pdi_nomad_plugin.mbe.materials.SubstrateMbe">Substrate</option>
+                <option value="pdi_nomad_plugin.mbe.materials.ThinFilmStackMbePDI">Thin Film Stack</option>
+            </select>
+            <label for="substrateSearch">Sample ID / search</label>
             <input id="substrateSearch" type="text" placeholder="e.g. MN2490_4">
             <div class="filters">
                 <div><label for="materialFilter">Material</label><select id="materialFilter"><option value="">All</option></select></div>
@@ -152,6 +158,7 @@
         </section>
     </div>
 </main>
+<script src="static/sample_lifecycle.js"></script>
 <script src="static/app.js"></script>
 </body>
 </html>

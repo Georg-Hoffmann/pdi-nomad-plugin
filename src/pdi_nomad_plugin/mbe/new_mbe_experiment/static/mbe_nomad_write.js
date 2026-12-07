@@ -382,8 +382,23 @@
                         'Stack substrate reference missing: '+plan.stack_id
                     );
                 }
-                const substrate=await getArchive(substrateRef.entryId);
-                if (!substrate.data.geometry) {
+                const holderIdentity = refIdentity(experiment.data.substrate_holder);
+                if (!holderIdentity) throw new Error('Experiment holder reference missing');
+                const holder = await getArchive(holderIdentity.entryId);
+                const position = (holder.data.positions || []).find(p =>
+                    plan.stack_id === experiment.data.lab_id + '_' + p.name);
+                const input = refIdentity(position?.substrate);
+                if (!input) throw new Error('Growth input missing: ' + plan.stack_id);
+                const substrate = await getArchive(input.entryId);
+                let geometry = substrate.data.geometry;
+                if (!geometry && archiveType(substrate) === STACK) {
+                    // Legacy grown stacks often have no stored geometry, so use
+                    // the verified physical parent chain, never the original wafer blindly.
+                    const lifecycle = await window.PdiSampleLifecycle.load(apiBase);
+                    const entry = lifecycle.byId.get(input.entryId);
+                    geometry = entry && lifecycle.rootFields(entry).geometry;
+                }
+                if (!geometry) {
                     throw new Error(
                         'Substrate has no geometry: '+plan.stack_id
                     );
@@ -396,7 +411,7 @@
                         name:plan.mandatory_layer_1,
                         lab_id:plan.mandatory_layer_1
                     },
-                    substrate.data.geometry,
+                    geometry,
                     plan.mandatory_layer_1_properties
                 );
                 await fillFilm(firstRef.entryId,first,model);
@@ -405,7 +420,7 @@
                 for (const extra of plan.extra_layer_archives) {
                     const name = extra.thin_film.lab_id;
                     const filename = extra.filename.replace(/\.archive\.yaml$/, '.archive.json');
-                    const film=model.filmData(extra.thin_film,substrate.data.geometry,extra.nominal_properties_local_only);
+                    const film=model.filmData(extra.thin_film,geometry,extra.nominal_properties_local_only);
                     const entryId = await entryIdForFile(uploadId, filename);
                     const existing = await getArchive(entryId, true);
                     if (existing) {

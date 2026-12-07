@@ -150,10 +150,10 @@ async function loadTreatmentRecipes() {
 // 422 (it only serves indexed doc quantities, not archive content). Reuses
 // the already-fixed queryEntriesBySchema(), which talks to
 // /entries/archive/query instead and returns the same entry shape.
+let sampleLifecycle;
 async function loadSubstrates() {
-    const schema = 'pdi_nomad_plugin.mbe.materials.SubstrateMbe';
-    const entries = await queryEntriesBySchema(schema, 1000, ['entry_id','upload_id','entry_name','data','data.parent_sample','data.geometry']);
-    return entries.filter(function(entry) { return entry.data && entry.data.m_def === schema; });
+    sampleLifecycle = await PdiSampleLifecycle.load(nomadApiBase());
+    return sampleLifecycle.samples;
 }
 
 
@@ -299,26 +299,8 @@ function updateSubstrateFilters() {
 
 
 function cutParentEntryIds() {
-    const parentIds = new Set();
-
-    substrateCatalogState.forEach(
-        function(substrate) {
-            const parentEntryId =
-                referenceEntryId(
-                    substrate.parentSample
-                );
-
-            if (parentEntryId) {
-                parentIds.add(
-                    parentEntryId
-                );
-            }
-        }
-    );
-
-    return parentIds;
+    return sampleLifecycle?.consumed || new Set();
 }
-
 
 function substrateHasBeenCut(substrate) {
     if (
@@ -387,7 +369,7 @@ function filteredSubstrates() {
 
 
             // Grown substrates cannot be assigned to a new MBE holder.
-            if (substrate.grown || cutParents.has(substrate.entryId)) return false;
+            if (!substrate.available || cutParents.has(substrate.entryId)) return false;
 
             const searchable = [
                 substrate.labId,
@@ -609,7 +591,14 @@ function reservedHolderResources(exceptPositionName) {
             const insertId = entryIdFromReference(
                 referenceValue(position.insert_reduction)
             );
-            if (substrateId) result.substrates.add(substrateId);
+            if (substrateId) {
+                result.substrates.add(substrateId);
+                if (sampleLifecycle) {
+                    for (const id of sampleLifecycle.growthDescendants.get(substrateId) || []) {
+                        result.substrates.add(id);
+                    }
+                }
+            }
             if (insertId) result.inserts.add(insertId);
         });
     });
@@ -709,7 +698,8 @@ function renderSubstrateResults() {
         filteredSubstrates()
             .filter(
                 function(substrate) {
-                    return !occupied.unverified.length &&
+                    return substrate.sampleType === (position.sampleType || position.substrate?.sampleType || 'substrate') &&
+                        !occupied.unverified.length &&
                         !occupied.substrates.has(String(substrate.entryId)) &&
                         substrateFitsPosition(
                             substrate,
@@ -748,8 +738,9 @@ function renderSubstrateResults() {
 
         message.style.padding = '10px';
 
-        message.textContent =
-            'No matching substrates found.';
+        message.textContent = (position.sampleType || position.substrate?.sampleType) === 'thin_film_stack'
+            ? 'No matching available Thin Film Stacks found.'
+            : 'No matching available substrates found.';
 
         container.appendChild(
             message
@@ -875,11 +866,15 @@ async function initialiseSubstrates() {
 
         substrateCatalogState = entries.map(function(entry) {
             const data = entry.data || {};
-            const fields = originalMbeSubstrateFields(data);
+            const fields = originalMbeSubstrateFields(sampleLifecycle.rootFields(entry));
             return {
                 entryId:entry.entry_id, uploadId:entry.upload_id,
                 entryName:entry.entry_name || entry.entry_id,
                 labId:data.lab_id || data.name || entry.entry_name || entry.entry_id,
+                sampleType:data.m_def === PdiSampleLifecycle.STACK ? 'thin_film_stack' : 'substrate',
+                available:sampleLifecycle.available(entry) &&
+                    (data.m_def !== PdiSampleLifecycle.STACK ||
+                        Boolean(sampleLifecycle.byId.get(PdiSampleLifecycle.refId(data.substrate)))),
                 parentSample:data.parent_sample || null, material:fields.material, formula:fields.formula,
                 supplierId:data.supplier_id || '', crystalId:fields.crystalId, chargeId:fields.chargeId,
                 polishing:'', orientation:fields.orientation, offcut:fields.offcut,
@@ -890,7 +885,7 @@ async function initialiseSubstrates() {
                     (Array.isArray(data.tags) && data.tags.includes('grown')),
                 backCoated:Array.isArray(data.tags) &&
                     data.tags.includes('backcoated'),
-                geometry:data.geometry || null
+                geometry:sampleLifecycle.rootFields(entry).geometry || null
             };
         });
         updateSubstrateFilters();
@@ -1767,49 +1762,10 @@ function substrateByEntryId(entryId) {
 
 
 function substrateLineage(substrate) {
-
-    const lineage = [];
-    const seen = new Set();
-
-    let current =
-        substrate;
-
-    while (
-        current &&
-        current.entryId &&
-        !seen.has(
-            current.entryId
-        )
-    ) {
-
-        seen.add(
-            current.entryId
-        );
-
-        lineage.push(
-            current
-        );
-
-
-        const parentEntryId =
-            referenceEntryId(
-                current.parentSample
-            );
-
-        if (!parentEntryId) {
-            break;
-        }
-
-        current =
-            substrateByEntryId(
-                parentEntryId
-            );
-    }
-
-
-    return lineage;
+    if (!substrate) return [];
+    return [...(sampleLifecycle?.ancestry(substrate.entryId) || [substrate.entryId])]
+        .map(id => substrateByEntryId(id)).filter(Boolean);
 }
-
 
 function treatmentHistoryForSubstrate(
     substrate
@@ -1821,7 +1777,7 @@ function treatmentHistoryForSubstrate(
         );
 
     const rows = [];
-
+    const seenTreatments = new Set();
 
     lineage.forEach(
         function(lineageSubstrate, index) {
@@ -1830,12 +1786,15 @@ function treatmentHistoryForSubstrate(
                 function(treatment) {
 
                     if (
+                        !seenTreatments.has(treatment.entryId) &&
+                        sampleLifecycle.historyApplies(substrate.entryId, lineageSubstrate.entryId, treatmentDate(treatment)) &&
                         treatmentReferencesSubstrate(
                             treatment,
                             lineageSubstrate.entryId
                         )
                     ) {
 
+                        seenTreatments.add(treatment.entryId);
                         rows.push({
                             treatment:
                                 treatment,
@@ -3478,6 +3437,7 @@ function applyFilledOverlay(filledData) {
         }
         target.position_usage = usage;
         target.substrate = resolveSubstrateFromFilled(item);
+        target.sampleType = target.substrate?.sampleType || 'substrate';
         target.insertReduction = resolveInsertFromFilled(item);
     });
 }
@@ -4183,12 +4143,15 @@ function renderHolder() {
     [
         {value: null, label: 'Empty'},
         {value: 'substrate', label: 'Substrate'},
+        {value: 'thin_film_stack', label: 'Thin Film Stack'},
         {value: 'si_dummy', label: 'Si dummy'},
         {value: 'sapphire_dummy', label: 'Sapphire / Al₂O₃ dummy'}
     ].forEach(function(item) {
         const button = document.createElement('button');
         button.type = 'button';
-        button.className = item.value === position.position_usage ? 'primary' : 'secondary';
+        const active = position.position_usage === 'substrate' ?
+            (position.sampleType || position.substrate?.sampleType || 'substrate') : position.position_usage;
+        button.className = item.value === active ? 'primary' : 'secondary';
         button.textContent = item.label;
         button.addEventListener('click', function() { setPositionUsage(positionName, item.value); });
         row.appendChild(button);
@@ -4328,6 +4291,13 @@ function renderHolder() {
 function setPositionUsage(positionName, usage) {
     const position = experimentState.positions[positionName];
     if (!position) return;
+    const sampleType = usage === 'thin_film_stack' ? usage : 'substrate';
+    if (usage === 'thin_film_stack') usage = 'substrate';
+    if (position.substrate && position.substrate.sampleType !== sampleType) {
+        position.substrate = null;
+        position.pendingTreatments = [];
+    }
+    position.sampleType = sampleType;
     position.position_usage = usage;
     if (usage !== 'substrate') {
         position.substrate = null;
@@ -4357,8 +4327,8 @@ selectSubstrate = function(substrate) {
         );
         return;
     }
-    if (substrate.grown) {
-        window.alert('This substrate has already been grown.');
+    if (!substrate.available) {
+        window.alert('This sample is no longer physically available.');
         return;
     }
     const position = getActivePosition();
@@ -4379,6 +4349,8 @@ selectSubstrate = function(substrate) {
     }
 
     position.substrate = {
+        sampleType: substrate.sampleType,
+        available: substrate.available,
         entryId: substrate.entryId,
         uploadId: substrate.uploadId,
         entryName: substrate.entryName,
@@ -4817,7 +4789,18 @@ async function saveFilledHolderToNomad() {
         }
         // Refresh NOMAD occupancy before creating a new Filled Holder.
         await loadHolderCatalogV2();
+        const freshSamples = await PdiSampleLifecycle.load(nomadApiBase());
+        sampleLifecycle = freshSamples;
         assertUniqueHolderAssignments();
+        for (const position of Object.values(experimentState.positions)) {
+            if (!position.substrate) continue;
+            const sample = freshSamples.byId.get(position.substrate.entryId);
+            if (!sample || !freshSamples.available(sample))
+                throw new Error('Sample no longer available: ' + position.substrate.labId);
+            if (sample.data.m_def === PdiSampleLifecycle.STACK &&
+                !freshSamples.byId.has(PdiSampleLifecycle.refId(sample.data.substrate)))
+                throw new Error('Thin Film Stack has no accessible underlying substrate: ' + position.substrate.labId);
+        }
 
         const fingerprint = currentLoadoutFingerprint();
         if (experimentState.savedFilledHolder &&
@@ -4995,8 +4978,7 @@ async function captureProcessingHistory(filled, writer) {
 
         const substrate = await writer.getArchive(id);
 
-        if (substrate.data.m_def !==
-            'pdi_nomad_plugin.mbe.materials.SubstrateMbe') {
+        if (![PdiSampleLifecycle.SUBSTRATE, PdiSampleLifecycle.STACK].includes(substrate.data.m_def)) {
             throw new Error('Expected original SubstrateMbe: ' + id);
         }
 
@@ -5005,6 +4987,7 @@ async function captureProcessingHistory(filled, writer) {
 
         result.set(id, {
             id: id,
+            schema: substrate.data.m_def,
             processed: substrate.data.processed === true ||
                 tags.includes('processed'),
             tags: tags
@@ -5019,8 +5002,7 @@ async function preserveProcessingHistory(records, writer) {
     for (const record of records) {
         const current = await writer.getArchive(record.id);
 
-        if (current.data.m_def !==
-            'pdi_nomad_plugin.mbe.materials.SubstrateMbe') {
+        if (current.data.m_def !== record.schema) {
             throw new Error('Substrate schema mismatch: ' + record.id);
         }
 
@@ -5040,7 +5022,7 @@ async function preserveProcessingHistory(records, writer) {
             [...record.tags, ...currentTags].filter(
                 tag => typeof tag === 'string' &&
                        tag.trim() !== '' &&
-                       tag !== 'grown'
+                       (record.schema === PdiSampleLifecycle.STACK || tag !== 'grown')
             )
         )];
 
@@ -5373,6 +5355,17 @@ async function saveExperimentToNomad() {
         const processingHistory = await captureProcessingHistory(
             filled, newMbeWriter()
         );
+        if (!experimentState.savedExperiment) {
+            const fresh = await PdiSampleLifecycle.load(nomadApiBase());
+            for (const record of processingHistory) {
+                const sample = fresh.byId.get(record.id);
+                if (!sample || !fresh.available(sample))
+                    throw new Error('Sample already superseded or unavailable: ' + record.id);
+                if (record.schema === PdiSampleLifecycle.STACK &&
+                    !fresh.byId.has(PdiSampleLifecycle.refId(sample.data.substrate)))
+                    throw new Error('Thin Film Stack has no accessible underlying substrate: ' + record.id);
+            }
+        }
         const layers = validateNominalLayers();
         const draft = window.NomadMbeDrafts.build(
             experimentState, layers, nomadArchiveReference, xyForFilledHolderPosition
