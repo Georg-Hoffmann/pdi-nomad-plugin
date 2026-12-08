@@ -327,16 +327,17 @@ function originalSubstrateFields(data) {
 
 let sampleLifecycle;
 
-function processingSampleSearchIds(entry) {
+function processingSampleSearchIds(entry, identifiersOnly = false) {
     const related = [
         ...sampleLifecycle.ancestry(entry.entry_id),
         PdiSampleLifecycle.refId(entry.data.substrate)
     ];
     const records = [entry, ...related.map(id => sampleLifecycle.byId.get(id))];
     return [...new Set(records.filter(Boolean).flatMap(record => [
-        record.entry_id, record.entry_name,
-        record.data.lab_id, record.data.name, record.data.supplier_id,
-        record.data.crystal_id, record.data.charge_id
+        record.data.lab_id, record.data.crystal_id, record.data.charge_id,
+        ...(identifiersOnly ? [] : [
+            record.entry_id, record.entry_name, record.data.name, record.data.supplier_id
+        ])
     ]).filter(Boolean))];
 }
 
@@ -353,6 +354,7 @@ async function loadSubstrates() {
             labId: data.lab_id || data.name || entry.entry_name || entry.entry_id,
             schema: data.m_def, sampleCategory: sampleLifecycle.sampleCategory(entry), ...fields,
             searchIds: processingSampleSearchIds(entry),
+            dropdownIds: processingSampleSearchIds(entry, true),
             geometry: sampleLifecycle.rootFields(entry).geometry,
             processed: data.processed === true,
             selected: false
@@ -464,6 +466,7 @@ async function loadSubstrates() {
                     uploadId: uploadId,
                     labId: data.lab_id,
                     searchIds: processingSampleSearchIds({entry_id: childId, data}),
+                    dropdownIds: processingSampleSearchIds({entry_id: childId, data}, true),
                     material: fields.material,
                     formula: fields.formula,
                     crystalId: fields.crystalId,
@@ -657,8 +660,9 @@ function processingSampleMatchesSearch(sample, search) {
     return Boolean(normalized) && ids.some(id => compact(id).includes(normalized));
 }
 
-function filteredSubstrates() {
+function filteredSubstrates(ignoreSearch = false) {
     const search = document.getElementById('substrateSearch').value.trim().toLowerCase();
+    const selectedId = document.getElementById('availableIdFilter')?.value;
     const sampleType = document.getElementById('sampleTypeFilter').value;
     const material = document.getElementById('materialFilter').value;
     const sampleSize = document.getElementById('sampleSizeFilter').value;
@@ -666,7 +670,9 @@ function filteredSubstrates() {
     const status = document.getElementById('statusFilter').value;
     return substrates.filter(function(substrate) {
         return (!sampleType || substrate.sampleCategory === sampleType) &&
-            processingSampleMatchesSearch(substrate, search) &&
+            (ignoreSearch || (selectedId
+                ? processingDropdownIds(substrate).includes(selectedId)
+                : processingSampleMatchesSearch(substrate, search))) &&
             (!material || substrate.material === material) &&
             (!sampleSize || substrateSampleSize(substrate.geometry) === sampleSize) &&
             (!orientation || substrate.orientation === orientation) &&
@@ -674,7 +680,36 @@ function filteredSubstrates() {
     });
 }
 
+function processingDropdownIds(sample) {
+    return [
+        sample.labId, processingCutShortId(sample), sample.crystalId, sample.chargeId,
+        ...(sample.dropdownIds || [])
+    ].filter(Boolean).map(String);
+}
+
+function availableProcessingIds(samples) {
+    const ids = samples.filter(s => !processingCutUnavailable(s)).flatMap(processingDropdownIds);
+    return [...new Set(ids)].sort(
+        (a, b) => a.localeCompare(b, undefined, {numeric: true, sensitivity: 'base'})
+    );
+}
+
+function populateAvailableProcessingIds() {
+    const select = document.getElementById('availableIdFilter');
+    const search = document.getElementById('substrateSearch');
+    const ids = availableProcessingIds(filteredSubstrates(true));
+    const selectedId = select.value;
+    if (select.options.length !== ids.length + 1 ||
+        ids.some((id, i) => select.options[i + 1].value !== id)) {
+        select.replaceChildren(new Option('All IDs', ''),
+            ...ids.map(id => new Option(id, id)));
+    }
+    select.value = ids.includes(selectedId) ? selectedId : '';
+    if (selectedId && !select.value) search.value = '';
+}
+
 function renderSubstrates() {
+    populateAvailableProcessingIds();
     const container = document.getElementById('substrateResults');
     const visible = filteredSubstrates();
     container.innerHTML = '';
@@ -1661,7 +1696,14 @@ async function initialise() {
     }
 }
 
-['substrateSearch'].forEach(function(id) { document.getElementById(id).addEventListener('input', renderSubstrates); });
+document.getElementById('substrateSearch').addEventListener('input', function() {
+    document.getElementById('availableIdFilter').value = '';
+    renderSubstrates();
+});
+document.getElementById('availableIdFilter').addEventListener('change', function() {
+    document.getElementById('substrateSearch').value = this.value;
+    renderSubstrates();
+});
 ['materialFilter', 'sampleSizeFilter', 'orientationFilter', 'statusFilter'].forEach(function(id) { document.getElementById(id).addEventListener('change', renderSubstrates); });
 document.getElementById('selectAllButton').addEventListener('click', function() {
     filteredSubstrates().forEach(function(substrate) {

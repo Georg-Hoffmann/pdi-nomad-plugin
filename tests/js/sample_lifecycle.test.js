@@ -157,6 +157,8 @@ test('Processing searches compact sample IDs and linked substrate IDs without ch
         section('function processingSampleMatchesSearch(', 'function renderSubstrates(') +
         section('function processingCutShortId(', 'function processingCutPositive('), context);
     const ids = context.processingSampleSearchIds(grown);
+    assert.deepEqual(Array.from(context.processingSampleSearchIds(grown, true)).sort(),
+        ['B 3320', 'Mn-2276', 'm8002_A'].sort());
     const row = {labId:'m8002_A', searchIds:ids, sampleCategory:'growth_sample', material:'SrTiO3'};
     assert.equal(context.processingSampleMatchesSearch(row, 'B3320'), true);
     assert.equal(context.processingSampleMatchesSearch(row, 'Mn2276'), true);
@@ -166,4 +168,40 @@ test('Processing searches compact sample IDs and linked substrate IDs without ch
     assert.equal(context.processingSampleMatchesSearch(row, '---'), false);
     context.substrates = [row, {...row, sampleCategory:SUBSTRATE}];
     assert.deepEqual(Array.from(context.filteredSubstrates()), [row]);
+});
+test('Processing ID dropdown lists unique selectable IDs and follows other filters', () => {
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const source = fs.readFileSync(require('node:path').join(__dirname,
+        '../../src/pdi_nomad_plugin/mbe/processing/static/app.js'), 'utf8');
+    const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end));
+    const values = {
+        substrateSearch:'B3320', sampleTypeFilter:SUBSTRATE,
+        materialFilter:'', sampleSizeFilter:'', orientationFilter:'', statusFilter:''
+    };
+    const select = {options:[], value:'B3320', replaceChildren(...options) { this.options = options; }};
+    const context = vm.createContext({
+        document:{getElementById:id => id === 'availableIdFilter' ? select : ({value:values[id]})},
+        Option:function(label, value) { this.label = label; this.value = value; },
+        processingCutUnavailable:s => s.historical,
+        substrates:[
+            {labId:'sample_2', crystalId:'B3320', chargeId:'Mn2276', sampleCategory:SUBSTRATE},
+            {labId:'sample_10', crystalId:'B3320', sampleCategory:SUBSTRATE},
+            {labId:'old', crystalId:'OLD', sampleCategory:SUBSTRATE, historical:true},
+            {labId:'m8002_A', dropdownIds:['BASE'], sampleCategory:'growth_sample'}
+        ]
+    });
+    vm.runInContext(
+        section('function processingSampleMatchesSearch(', 'function renderSubstrates(') +
+        section('function processingCutShortId(', 'function processingCutPositive('), context);
+    context.populateAvailableProcessingIds();
+    assert.deepEqual(Array.from(select.options, o => o.value),
+        ['', 'B3320', 'Mn2276', 'sample_2', 'sample_10']);
+    assert.equal(select.value, 'B3320');
+    select.value = 'sample_2';
+    assert.deepEqual(Array.from(context.filteredSubstrates(), row => row.labId), ['sample_2']);
+    values.sampleTypeFilter = 'growth_sample';
+    context.populateAvailableProcessingIds();
+    assert.deepEqual(Array.from(select.options, o => o.value), ['', 'BASE', 'm8002_A']);
+    assert.equal(select.value, '');
 });
