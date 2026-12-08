@@ -33,13 +33,31 @@ class AfmPreviewTest(unittest.TestCase):
         result = preview.flt_preview(payload, load)
         self.assertEqual(result['x'], [0.5, 1.5])
         self.assertEqual(result['y'], [3.0, 1.0])
-        self.assertEqual(result['z'], [[1.0, 2.0], [None, 3.0]])
+        np.testing.assert_allclose(result['z'][0], [0.0, 0.0], atol=1e-10)
+        self.assertIsNone(result['z'][1][0])
+        self.assertAlmostEqual(result['z'][1][1], 0.0)
+        self.assertEqual(result['scan_size'], [2.0, 4.0])
+        self.assertEqual(result['flattening'], 'first-order-line')
         self.assertEqual(result['xy_unit'], 'µm')
         self.assertEqual(result['z_unit'], 'nm')
         with self.assertRaises(ValueError):
             preview.flt_preview(payload[:-1], load)
         with self.assertRaises(ValueError):
             preview.flt_preview(b'not an FLT', load)
+
+    def test_first_order_line_flatten_preserves_non_linear_features(self):
+        x = np.arange(5, dtype=float)
+        features = np.array([1., -2., 2., -2., 1.])
+        original = np.vstack([100 + 7*x + features, -30 - 2*x + features])
+        copy = original.copy()
+        corrected = preview.first_order_flatten(original)
+        np.testing.assert_allclose(corrected, np.vstack([features, features]), atol=1e-12)
+        np.testing.assert_array_equal(original, copy)
+        missing = np.array([[np.nan, 2., 5., 8., np.nan],
+                            [np.nan, np.nan, np.nan, np.nan, np.nan]])
+        corrected = preview.first_order_flatten(missing)
+        np.testing.assert_allclose(corrected[0, 1:4], 0, atol=1e-12)
+        np.testing.assert_array_equal(np.isnan(corrected), np.isnan(missing))
 
     def test_subsampling_and_unknown_units(self):
         channel = SimpleNamespace(
@@ -51,6 +69,8 @@ class AfmPreviewTest(unittest.TestCase):
         self.assertEqual(result['resolution'], [800, 600])
         self.assertEqual(len(result['z']), 300)
         self.assertEqual(result['xy_unit'], 'V')
+        self.assertIsNone(result['flattening'])
+        self.assertEqual(result['z'][0][0], 1.0)
 
 
 if __name__ == '__main__':

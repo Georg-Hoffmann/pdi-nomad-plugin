@@ -31,6 +31,27 @@ def validate_flt(payload):
     return nx, ny
 
 
+def first_order_flatten(source):
+    """Subtract a least-squares first-order polynomial from each scan line."""
+    import numpy as np
+
+    source = np.asarray(source, dtype=float)
+    x = np.linspace(-1.0, 1.0, source.shape[1])
+    valid = np.isfinite(source)
+    values = np.where(valid, source, 0.0)
+    count = valid.sum(axis=1)
+    sx = valid @ x
+    sxx = valid @ (x * x)
+    sz = values.sum(axis=1)
+    sxz = values @ x
+    denom = count * sxx - sx * sx
+    slope = np.divide(count * sxz - sx * sz, denom,
+                      out=np.zeros_like(sz), where=denom > 0)
+    offset = np.divide(sz - slope * sx, count,
+                       out=np.zeros_like(sz), where=count > 0)
+    return np.where(valid, source - offset[:, None] - slope[:, None] * x, np.nan)
+
+
 def channel_preview(name, channel):
     import numpy as np
 
@@ -46,7 +67,10 @@ def channel_preview(name, channel):
     xyfactor = 1e6 if xyunit == 'm' else 1
     zfactor = 1e9 if zunit == 'm' else 1
     stride = max(1, (max(nx, ny) + 511) // 512)
-    data = source[::stride, ::stride] * zfactor
+    # Apply display-only flattening at full resolution before subsampling.
+    flatten = zunit == 'm'
+    display = first_order_flatten(source) if flatten else source
+    data = display[::stride, ::stride] * zfactor
     valid = np.isfinite(data)
     if not valid.any():
         raise ValueError('AFM channel contains no finite preview values')
@@ -58,6 +82,8 @@ def channel_preview(name, channel):
         'z': np.where(valid, data, None).tolist(),
         'xy_unit': 'µm' if xyunit == 'm' else xyunit,
         'z_unit': 'nm' if zunit == 'm' else zunit,
+        'scan_size': [xreal * xyfactor, yreal * xyfactor],
+        'flattening': 'first-order-line' if flatten else None,
         'resolution': [nx, ny],
         'stride': stride,
     }

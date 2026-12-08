@@ -276,3 +276,38 @@ test('FLT previews fetch the authorized file and use physical AFM axes without m
     assert.equal(plot.layout.yaxis.scaleanchor,'x');
     await assert.rejects(Details.loadFltPreview('/nomad-oasis/api/v1',{upload_id:'u'},'scan.FLT',async()=>({ok:false,status:403})),/403/);
 });
+
+test('actual angular and Q-vector RSM labels pair, but one-dimensional coupled scans do not',()=>{
+    const f=(label,x,y,type='scatter')=>({label,figure:{data:[{type}],layout:{xaxis:{title:{text:x}},yaxis:{title:{text:y}}}}});
+    const a=f('RSM 2θ-ω','ω (°)','2θ (°)');
+    const b=f('RSM Q-vectors','$q_{\\parallel}$ (Å⁻¹)','$q_{\\perp}$ (Å⁻¹)');
+    const c=f('Intensity over 2θ-ω (linear scale)','2θ-ω','Intensity');
+    const d=f('Intensity over 2θ-ω (log scale)','2θ-ω','Intensity');
+    assert.deepEqual(Details.xrdFigureRows([a,b,c,d]),[[a,b],[c,d]]);
+    assert.equal(Details.rsmKind(c),'');
+});
+
+test('compact maps constrain the domain and put colorbars directly beside the plot',()=>{
+    const original={width:1400,height:400,xaxis:{range:[61,62],scaleanchor:'y'},
+        yaxis:{range:[67,70]},coloraxis:{colorscale:'Viridis',colorbar:{x:1.5}}};
+    const layout=Details.compactMapLayout(original);
+    assert.deepEqual(layout.xaxis.range,[61,62]);
+    assert.deepEqual(layout.yaxis.range,[67,70]);
+    assert.equal(layout.xaxis.constrain,'domain');
+    assert.equal(layout.xaxis.constraintoward,'right');
+    assert.equal(layout.xaxis.scaleanchor,undefined);
+    assert.equal(layout.yaxis.scaleanchor,'x');
+    assert.equal(layout.yaxis.constrain,'domain');
+    assert.equal(layout.coloraxis.colorbar.x,1.025);
+    assert.equal(original.coloraxis.colorbar.x,1.5);
+    const traces=[{type:'scatter',marker:{showscale:true,colorbar:{x:2,title:{text:'Log intensity'}}}}];
+    const compact=Details.compactMapTraces(traces);
+    assert.equal(compact[0].marker.colorbar.x,1.025);
+    assert.equal(compact[0].marker.colorbar.title.text,'Log intensity');
+    assert.equal(traces[0].marker.colorbar.x,2);
+    const plot=Details.afmPlot({scan_size:[1,1],xy_unit:'µm',z_unit:'nm',flattening:'first-order-line'});
+    assert.deepEqual(plot.layout.xaxis.range,[0,1]);
+    assert.deepEqual(plot.layout.yaxis.range,[0,1]);
+    assert.equal(plot.data[0].colorbar.title.text,'Relative height (nm)');
+    assert.equal(plot.data[0].colorbar.x,1.025);
+});

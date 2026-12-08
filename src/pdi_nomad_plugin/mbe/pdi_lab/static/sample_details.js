@@ -512,6 +512,22 @@
         const loadingText=node('p','Loading…');panel.append(loadingText);
         renderPanel(method,panel).catch(e=>panel.append(node('p','Could not load '+method+': '+e.message))).finally(()=>loadingText.remove());
     }
+    function rsmKind(f) {
+        const l=f.figure?.layout||{};
+        const title=v=>typeof v==='string'?v:v?.text||'';
+        const clean=v=>String(v||'').toLowerCase().replace(/<[^>]*>/g,'')
+            .replace(/ω/g,'omega').replace(/θ/g,'theta').replace(/\\/g,'')
+            .replace(/[{}_ $]/g,'').replace(/\s+/g,'');
+        const x=clean(title(l.xaxis?.title)), y=clean(title(l.yaxis?.title));
+        const label=clean(f.label+' '+title(l.title));
+        const map=f.figure?.data?.some(t=>['heatmap','heatmapgl','contour','histogram2d','histogram2dcontour'].includes(t.type));
+        const rsm=/rsm|reciprocalspacemap/.test(label);
+        const qaxis=v=>/^q(?:[xyz]|parallel|par|perp|∥|⊥|\|\||parallelto)/.test(v);
+        if((rsm||map)&&/q-?vectors?/.test(label)||qaxis(x)&&qaxis(y))return 'reciprocal';
+        const angularAxes=/omega/.test(x)&&/2theta|theta2/.test(y)||/omega/.test(y)&&/2theta|theta2/.test(x);
+        if(angularAxes||(rsm||map)&&/omega/.test(label)&&/2theta|theta2/.test(label))return 'angular';
+        return '';
+    }
     // Pair only figures from the same measurement, never from adjacent entries.
     function xrdFigureRows(figures) {
         const axisText=axis=>typeof axis?.title==='string'?axis.title:axis?.title?.text||'';
@@ -523,14 +539,12 @@
         for(const f of figures||[]) {
             if(!Array.isArray(f.figure?.data))continue;
             const l=f.figure.layout||{}, title=typeof l.title==='string'?l.title:l.title?.text||'';
-            const label=f.label||title, xAxis=clean(axisText(l.xaxis)), axes=xAxis+clean(axisText(l.yaxis));
+            const label=f.label||title, xAxis=clean(axisText(l.xaxis));
             const map=f.figure.data.some(t=>['heatmap','heatmapgl','contour','histogram2d','histogram2dcontour'].includes(t.type));
-            const space=clean(label+' '+title+' '+axes);
-            const angular=/omega/.test(axes)&&/2theta|theta2/.test(axes)||map&&/omega/.test(space)&&/2theta|theta2/.test(space);
-            const reciprocal=/q[xy].*q[yz]|qz.*q[xy]|qy.*qx/.test(axes)||map&&/q[xy].*q[yz]|qz.*q[xy]|qy.*qx/.test(space);
+            const rsm=rsmKind(f);
             let kind='', key='', side=0;
-            if(angular||reciprocal) {
-                kind='rsm';key='map';side=angular?0:1;
+            if(rsm) {
+                kind='rsm';key='map';side=rsm==='angular'?0:1;
             } else if(!map) {
                 const scale=/\blog(?:arithmic)?\b/i.test(label+' '+title)||l.yaxis?.type==='log' ? 'log':
                     /\blinear\b/i.test(label+' '+title)||l.yaxis?.type==='linear'?'linear':'';
@@ -554,6 +568,38 @@
         const layout={...original,autosize:true,height:Math.max(330,Math.min(460,original.height||420))};
         delete layout.width;
         return layout;
+    }
+    // Keep an equal physical scale, but shrink the axis domain instead of
+    // extending the measured range. Anchor it to the adjacent colorbar.
+    function compactMapLayout(original={}) {
+        const layout=xrdLayout(original);
+        const x={...layout.xaxis,domain:[0,1],constrain:'domain',constraintoward:'right',
+            automargin:true,showgrid:false,zeroline:false};
+        const y={...layout.yaxis,domain:[0,1],constrain:'domain',constraintoward:'middle',
+            scaleanchor:'x',scaleratio:1,automargin:true,showgrid:false,zeroline:false};
+        delete x.scaleanchor;delete x.scaleratio;
+        layout.xaxis=x;layout.yaxis=y;
+        layout.margin={l:70,r:97,t:50,b:60};
+        layout.height=460;
+        for(const key of Object.keys(layout)) {
+            if(/^coloraxis\d*$/.test(key))layout[key]={...layout[key],colorbar:compactColorbar(layout[key].colorbar)};
+        }
+        return layout;
+    }
+    function compactColorbar(original={}) {
+        return {...original,xref:'paper',x:1.025,xanchor:'left',xpad:2,
+            yref:'paper',y:0.5,yanchor:'middle',len:0.9,lenmode:'fraction',
+            thickness:18,thicknessmode:'pixels'};
+    }
+    function compactMapTraces(traces) {
+        return traces.map(t=>{
+            const result={...t};
+            if(t.colorbar||(!t.coloraxis&&['heatmap','heatmapgl','contour','histogram2d','histogram2dcontour'].includes(t.type)))
+                result.colorbar=compactColorbar(t.colorbar);
+            if(t.marker&&(t.marker.colorbar||t.marker.showscale))
+                result.marker={...t.marker,colorbar:compactColorbar(t.marker.colorbar)};
+            return result;
+        });
     }
     function rawImageUrl(base,entry,file) {
         if(typeof file!=='string'||!entry.upload_id||file.includes('\\')||
@@ -582,11 +628,16 @@
     }
     function afmPlot(preview) {
         const unit=preview.xy_unit?' ('+preview.xy_unit+')':'';
+        const ztitle=preview.flattening?'Relative height':preview.name;
+        const layout=compactMapLayout({
+            xaxis:{title:'X'+unit,range:preview.scan_size?[0,preview.scan_size[0]]:undefined},
+            yaxis:{title:'Y'+unit,range:preview.scan_size?[0,preview.scan_size[1]]:undefined}
+        });
+        layout.margin={l:65,r:100,t:20,b:55};
         return {
-            data:[{type:'heatmap',x:preview.x,y:preview.y,z:preview.z,colorscale:'Earth',
-                colorbar:{title:{text:preview.name+(preview.z_unit?' ('+preview.z_unit+')':'')}}}],
-            layout:{autosize:true,height:460,margin:{l:65,r:65,t:10,b:50},
-                xaxis:{title:'X'+unit},yaxis:{title:'Y'+unit,scaleanchor:'x',scaleratio:1}}
+            data:compactMapTraces([{type:'heatmap',x:preview.x,y:preview.y,z:preview.z,colorscale:'Earth',
+                colorbar:{title:{text:ztitle+(preview.z_unit?' ('+preview.z_unit+')':'')}}}]),
+            layout
         };
     }
     function mount({life,id,base,host,cache}) {
@@ -624,9 +675,10 @@
                     const cell=xrd?node('div',null,'dossier-xrd-cell'):group;
                     if(xrd)group.append(cell);
                     cell.append(node('h4',f.label||'Figure'));
-                    const target=node('div',null,'dossier-plot');cell.append(target);
+                    const map=xrd&&!!rsmKind(f);
+                    const target=node('div',null,'dossier-plot'+(map?' dossier-map-plot':''));cell.append(target);
                     const plotly=await plotLibrary();
-                    if(target.isConnected) await plotly.newPlot(target,f.figure.data,xrd?xrdLayout(f.figure.layout):f.figure.layout||{}, {responsive:true,displaylogo:false});
+                    if(target.isConnected) await plotly.newPlot(target,map?compactMapTraces(f.figure.data):f.figure.data,map?compactMapLayout(f.figure.layout):xrd?xrdLayout(f.figure.layout):f.figure.layout||{}, {responsive:true,displaylogo:false});
                 }
             }
         }
@@ -645,8 +697,9 @@
                 try {
                     const preview=await datasetData('flt:'+e.upload_id+':'+raw,()=>loadFltPreview(base,e,raw));
                     if(!card.isConnected)return;
-                    status.textContent=preview.name+' · '+preview.resolution.join(' × ')+' pixels · '+(preview.stride>1?'Subsampled preview (step '+preview.stride+')':'Full resolution');
-                    const plot=afmPlot(preview), target=node('div',null,'dossier-plot');
+                    status.textContent=preview.name+' · '+preview.resolution.join(' × ')+' pixels · '+(preview.stride>1?'Subsampled preview (step '+preview.stride+')':'Full resolution')+
+                        (preview.flattening==='first-order-line'?' · First-order line flatten (preview only)':'');
+                    const plot=afmPlot(preview), target=node('div',null,'dossier-plot dossier-map-plot');
                     card.append(target);
                     const plotly=await plotLibrary();
                     if(target.isConnected)await plotly.newPlot(target,plot.data,plot.layout,{responsive:true,displaylogo:false});
@@ -726,5 +779,5 @@
         renderMenu();open('Overview');
         panelData('discover:'+id,()=>discover(base,life,id)).then(data=>{if(!alive())return;catalog=data;loading=false;status.textContent=data.issues.length?data.issues.join(' · '):'Linked data discovered. Select one or more methods.';renderMenu();}).catch(e=>{if(alive()){loading=false;status.textContent=e.message;renderMenu();}});
     }
-    return {growthGroups,layerSummary,loadLayers,renderLayerTable,openDossierPanel,closeDossierPanel,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,history,createCatalog,xrdFigureRows,xrdLayout,rawImageUrl,afmPreviewFile,loadFltPreview,afmPlot,mount};
+    return {growthGroups,layerSummary,loadLayers,renderLayerTable,openDossierPanel,closeDossierPanel,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,history,createCatalog,xrdFigureRows,xrdLayout,rsmKind,compactMapLayout,compactMapTraces,rawImageUrl,afmPreviewFile,loadFltPreview,afmPlot,mount};
 });
