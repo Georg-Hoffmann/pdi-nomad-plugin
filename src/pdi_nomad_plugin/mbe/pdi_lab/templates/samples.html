@@ -56,7 +56,7 @@ button{cursor:pointer}a{color:#653c8a}
 <script>
 'use strict';
 const el = id => document.getElementById(id);
-let groups = [], lifecycle;
+let groups=[], catalog, generation=0, runRequest=0, sampleRequest=0;
 function options(select, placeholder, items, selected) {
     select.replaceChildren(new Option(placeholder,''));
     for (const item of items) select.add(new Option(item.label,item.value));
@@ -66,39 +66,66 @@ function clearDossier() {
     el('dossierHost').dataset.sample='';
     el('dossierHost').replaceChildren();
 }
-function renderSamples(selected='') {
-    const group = groups.find(g=>g.run===el('runSelect').value);
-    const samples = group?.samples || [];
-    options(el('sampleSelect'),'Select sample',samples.map(s=>({label:s.name,value:s.id})),selected);
-    el('sampleSelect').disabled = !samples.length;
-    openSelected();
+async function renderSamples(selected='') {
+    const run=el('runSelect').value, current=catalog, token=++runRequest;
+    ++sampleRequest;clearDossier();
+    options(el('sampleSelect'),'Select sample',[],'');
+    el('sampleSelect').disabled=true;
+    if(!run){el('status').textContent=groups.length+' growth run(s)';return;}
+    el('status').textContent='Loading samples for '+run+'…';
+    try {
+        const samples=await current.runSamples(run);
+        if(current!==catalog||token!==runRequest)return;
+        options(el('sampleSelect'),'Select sample',samples.map(s=>({label:s.name,value:s.id})),selected);
+        el('sampleSelect').disabled=!samples.length;
+        el('status').textContent=groups.length+' growth run(s) · '+samples.length+' sample(s) in '+run;
+        openSelected();
+    } catch(error) {
+        if(current===catalog&&token===runRequest)el('status').textContent='Failed to load samples: '+error.message;
+    }
 }
-function openSelected() {
-    const id=el('sampleSelect').value;
+async function openSelected() {
+    const id=el('sampleSelect').value,current=catalog,token=++sampleRequest;
     clearDossier();
-    if(id) PdiSampleDetails.mount({life:lifecycle,id,base:window.NOMAD_API_BASE,host:el('dossierHost')});
+    if(!id)return;
+    const host=el('dossierHost');
+    host.textContent='Loading selected sample provenance…';
+    try {
+        const life=await current.sampleLife(id);
+        if(current!==catalog||token!==sampleRequest)return;
+        PdiSampleDetails.mount({life,id,base:window.NOMAD_API_BASE,host,cache:current});
+    } catch(error) {
+        if(current===catalog&&token===sampleRequest)host.textContent='Failed to load sample: '+error.message;
+    }
 }
 async function load() {
-    const run=el('runSelect').value, sample=el('sampleSelect').value;
+    const run=el('runSelect').value, sample=el('sampleSelect').value, token=++generation;
+    ++runRequest;++sampleRequest;
+    clearDossier();
+    const current=PdiSampleDetails.createCatalog(window.NOMAD_API_BASE);
+    catalog=current;
     el('refresh').disabled=true;
     el('runSelect').disabled=true;
     el('sampleSelect').disabled=true;
-    el('status').textContent='Loading NOMAD samples…';
+    options(el('sampleSelect'),'Select sample',[],'');
+    el('status').textContent='Loading growth runs…';
     try {
-        lifecycle=await PdiSampleLifecycle.load(window.NOMAD_API_BASE);
-        groups=PdiSampleDetails.growthGroups(lifecycle,PdiSampleLifecycle.STACK);
+        groups=await current.runs();
+        if(token!==generation)return;
         options(el('runSelect'),'Select growth run',groups.map(g=>({label:g.run,value:g.run})),run);
-        renderSamples(sample);
-        const count=new Set(groups.flatMap(g=>g.samples.map(s=>s.id))).size;
-        el('status').textContent=groups.length+' growth run(s) · '+count+' sample(s)';
+        el('runSelect').disabled=!groups.length;
+        el('status').textContent=groups.length+' growth run(s)';
+        if(el('runSelect').value)await renderSamples(sample);
     } catch(error) {
+        if(token!==generation)return;
         groups=[];
         options(el('runSelect'),'Select growth run',[],'');
-        renderSamples();
-        el('status').textContent='Failed to load samples: '+error.message;
+        el('status').textContent='Failed to load growth runs: '+error.message;
     } finally {
-        el('runSelect').disabled=!groups.length;
-        el('refresh').disabled=false;
+        if(token===generation){
+            el('runSelect').disabled=!groups.length;
+            el('refresh').disabled=false;
+        }
     }
 }
 el('runSelect').addEventListener('change',()=>renderSamples());

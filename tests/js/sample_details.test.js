@@ -162,3 +162,76 @@ test('dossier panels can collapse, close completely and reopen without duplicate
     assert.equal(renders,3);
     await Promise.resolve();
 });
+test('lazy catalog reads only run IDs initially, follows exact cuts and stops at newer growth outputs',async()=>{
+    const old=entry('old',Life.STACK,{lab_id:'m1_A',substrate:ref('sub')});
+    const oldB=entry('oldB',Life.STACK,{lab_id:'m1_B',substrate:ref('other')});
+    const child=entry('child',Life.STACK,{lab_id:'m1_A_cut'});
+    const newer=entry('newer',Life.STACK,{lab_id:'m2_A',datetime:'2025-02-01',parent_sample:ref('child'),substrate:ref('sub')});
+    const unrelated=entry('unrelated',Life.STACK);
+    const sub=entry('sub',Life.SUBSTRATE), other=entry('other',Life.SUBSTRATE);
+    const holder=entry('holder',Life.HOLDER,{positions:[{name:'A',substrate:ref('sub')},{name:'B',substrate:ref('other')}]});
+    const cut=entry('cut',Life.CUT,{datetime:'2025-01-02',parent_sample:ref('old'),children_samples:[ref('child')]});
+    const e1=entry('e1',Life.EXP,{lab_id:'m1',datetime:'2025-01-01',samples:[ref('old'),ref('oldB')],substrate_holder:ref('holder')});
+    const e2=entry('e2',Life.EXP,{lab_id:'m2',datetime:'2025-02-01',samples:[ref('newer')]});
+    const data=[old,oldB,child,newer,unrelated,sub,other,holder,cut,e1,e2];
+    const byId=new Map(data.map(e=>[e.entry_id,e]));
+    const allRefs=e=>JSON.stringify(e.data);
+    const requests=[];
+    const api={...Life,query:async(base,schema,fields)=>{
+        requests.push({kind:'initial',schema,fields});
+        return [e1,e2].map(e=>({...e,data:{m_def:Life.EXP,lab_id:e.data.lab_id}}));
+    }};
+    const getArchives=async(base,ids,fields)=>{
+        requests.push({kind:'archive',ids,fields});
+        return ids.map(id=>byId.get(id)).filter(Boolean);
+    };
+    const getPages=async(base,path,query,required)=>{
+        requests.push({kind:'index',path,query,required});
+        const [target,types]=query.and;
+        return data.filter(e=>types.entry_type.any.includes(e.data.m_def.split('.').pop())&&
+            target['entry_references.target_entry_id'].any.some(id=>allRefs(e).includes('/archive/'+id+'#')))
+            .map(e=>({entry_id:e.entry_id,entry_type:e.data.m_def.split('.').pop()}));
+    };
+    const catalog=Details.createCatalog('/api',api,getArchives,getPages);
+    assert.deepEqual(await catalog.runs(),[{run:'m1',experimentIds:['e1']},{run:'m2',experimentIds:['e2']}]);
+    assert.deepEqual(requests,[{kind:'initial',schema:Life.EXP,fields:{m_def:'*',lab_id:'*'}}]);
+    assert.deepEqual(await catalog.runSamples('m1'),[
+        {id:'old',name:'m1_A'}, {id:'child',name:'m1_A_cut'}, {id:'oldB',name:'m1_B'}
+    ]);
+    const graph=await catalog.sampleLife('newer');
+    assert.deepEqual(Details.lineage(graph,'newer').map(s=>s.id),['newer','child','old','sub']);
+    assert.equal(graph.historyApplies('newer','sub','2024-12-31'),true);
+    assert.equal(graph.historyApplies('newer','old','2025-02-03'),false);
+    assert.ok(!requests.some(r=>r.kind==='archive'&&r.ids.includes('unrelated')));
+    assert.ok(!requests.some(r=>r.kind==='archive'&&r.ids.includes('other')));
+    assert.ok(!requests.some(r=>r.kind==='archive'&&('geometry' in r.fields||'figures' in r.fields)));
+    const count=requests.length;
+    assert.equal(await catalog.sampleLife('newer'),graph);
+    await catalog.runSamples('m1');
+    assert.equal(requests.length,count);
+    let loaded=0;
+    await catalog.panel('layers:newer',async()=>++loaded);
+    await catalog.panel('layers:newer',async()=>++loaded);
+    assert.equal(loaded,1);
+    // Refresh uses a new catalog and cannot reuse stale promises.
+    await Details.createCatalog('/api',api,getArchives,getPages).runs();
+    assert.equal(requests.filter(r=>r.kind==='initial').length,2);
+});
+test('process history requests only reverse references to the selected lineage',async()=>{
+    const calls=[];
+    const oldTreatment=entry('oldClean','Cleaning',{samples:[ref('m1_A')],datetime:'2025-01-15'});
+    const lateTreatment=entry('lateClean','Cleaning',{samples:[ref('m1_A')],datetime:'2025-03-01'});
+    const siblingTreatment=entry('siblingClean','Cleaning',{samples:[ref('m2_B')],datetime:'2025-01-15'});
+    const datasets=[oldTreatment,lateTreatment,siblingTreatment];
+    const getPages=async(base,path,query)=>{
+        calls.push(query);
+        const [schema,targets]=query.and;
+        if(!schema['section_defs.definition_qualified_name'].endsWith('.Cleaning'))return [];
+        return datasets.filter(e=>targets['entry_references.target_entry_id'].any.some(id=>
+            JSON.stringify(e.data.samples).includes('/archive/'+id+'#'))).map(e=>({entry_id:e.entry_id}));
+    };
+    const getArchives=async(base,ids)=>datasets.filter(e=>ids.includes(e.entry_id));
+    const rows=await Details.history('/api',life,'m2_A',Life,getPages,getArchives);
+    assert.deepEqual(rows.map(e=>e.entry_id),['oldClean','exp']);
+    for(const q of calls)assert.deepEqual(q.and[1]['entry_references.target_entry_id'].any,['m2_A','m1_A','sub']);
+});

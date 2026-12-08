@@ -221,63 +221,219 @@
         return rows.map(r=>({entry_id:r.entry_id,upload_id:r.upload_id||r.archive?.metadata?.upload_id,
             entry_name:r.archive?.metadata?.entry_name, mainfile:r.archive?.metadata?.mainfile,data:r.archive?.data||{}}));
     }
+    const sampleIdentityFields={m_def:'*',name:'*',lab_id:'*',datetime:'*',parent_sample:'*',substrate:'*'};
+    const experimentFields={m_def:'*',lab_id:'*',datetime:'*',samples:'*',
+        growth_run_logfiles:{reference:'*'},substrate_holder:{reference:'*',name:'*',lab_id:'*'},
+        characterization:{afm:{reference:'*'},hall:{reference:'*'},
+            xrd:{reference:'*',sample_id:'*'},light_microscopy:{reference:'*'}}};
+    const cutFields={m_def:'*',name:'*',lab_id:'*',datetime:'*',parent_sample:'*',children_samples:'*'};
+    const idsOf=refs=>[...new Set((refs||[]).map(refId).filter(Boolean))];
+    const uniqueIds=ids=>[...new Set(ids.filter(Boolean))];
+    const shortType=schema=>schema.split('.').pop();
+    function memo(cache,key,load,limit=Infinity) {
+        if(cache.has(key)) return cache.get(key);
+        const request=Promise.resolve().then(load).catch(error=>{
+            if(cache.get(key)===request) cache.delete(key);
+            throw error;
+        });
+        cache.set(key,request);
+        while(cache.size>limit) cache.delete(cache.keys().next().value);
+        return request;
+    }
+    function createCatalog(base, api=root.PdiSampleLifecycle, getArchives=archives, getPages=pages) {
+        // Cache only within this page/refresh generation; never hide newly uploaded data after Refresh.
+        const cache=new Map(), panels=new Map(), datasets=new Map();
+        function reader(fields) {
+            const entries=new Map();
+            return async ids=>{
+                ids=uniqueIds(ids);
+                const missing=ids.filter(id=>!entries.has(id));
+                for(let offset=0;offset<missing.length;offset+=100) {
+                    const chunk=missing.slice(offset,offset+100);
+                    const batch=Promise.resolve().then(()=>getArchives(base,chunk,fields))
+                        .then(rows=>new Map(rows.map(e=>[e.entry_id,e])));
+                    for(const id of chunk) {
+                        const promise=batch.then(rows=>rows.get(id)).catch(error=>{
+                            entries.delete(id);throw error;
+                        });
+                        entries.set(id,promise);
+                    }
+                }
+                return (await Promise.all(ids.map(id=>entries.get(id)))).filter(Boolean);
+            };
+        }
+        const readSamples=reader(sampleIdentityFields), readExperiments=reader(experimentFields);
+        const readCuts=reader(cutFields), readHolders=reader({m_def:'*',positions:'*',lab_id:'*',name:'*'});
+        async function related(ids,types) {
+            ids=uniqueIds(ids).sort();
+            if(!ids.length)return [];
+            const names=types.map(shortType).sort();
+            const key='related:'+JSON.stringify([ids,names]);
+            return memo(cache,key,async()=>{
+                const result=[];
+                for(let i=0;i<ids.length;i+=100) {
+                    result.push(...await getPages(base,'/entries/query',{and:[
+                        {'entry_references.target_entry_id':{any:ids.slice(i,i+100)}},
+                        {entry_type:{any:names}}
+                    ]},{include:['entry_id','entry_type']}));
+                }
+                return [...new Map(result.map(e=>[e.entry_id,e])).values()];
+            });
+        }
+        const ofType=(rows,schema)=>rows.filter(e=>e.entry_type===shortType(schema)).map(e=>e.entry_id);
+        const runs=()=>memo(cache,'runs',async()=>{
+            // Only run IDs and experiment identities, not substrate/holder archives.
+            const rows=await api.query(base,api.EXP,{m_def:'*',lab_id:'*'});
+            const groups=new Map();
+            for(const e of rows) if(e.data.lab_id) {
+                if(!groups.has(e.data.lab_id)) groups.set(e.data.lab_id,[]);
+                groups.get(e.data.lab_id).push(e.entry_id);
+            }
+            return [...groups].sort(([a],[b])=>a.localeCompare(b,undefined,{numeric:true}))
+                .map(([run,experimentIds])=>({run,experimentIds}));
+        });
+        const runSamples=run=>memo(cache,'run:'+run,async()=>{
+            const group=(await runs()).find(g=>g.run===run);
+            if(!group)return [];
+            const experiments=await readExperiments(group.experimentIds);
+            const direct=new Set(experiments.flatMap(e=>idsOf(e.data.samples)));
+            const known=new Map(), seen=new Set(), pending=[...direct];
+            // Find cut/parent descendants of this run, stopping at subsequent direct growth outputs.
+            while(pending.length) {
+                const frontier=uniqueIds(pending.splice(0)).filter(id=>!seen.has(id));
+                if(!frontier.length)break;
+                for(const id of frontier)seen.add(id);
+                const [samples,refs]=await Promise.all([
+                    readSamples(frontier),related(frontier,[api.STACK,api.CUT])
+                ]);
+                for(const e of samples)if(e.data.m_def===api.STACK)known.set(e.entry_id,e);
+                const [possible,cuts]=await Promise.all([
+                    readSamples(ofType(refs,api.STACK)),readCuts(ofType(refs,api.CUT))
+                ]);
+                const parents=new Set(frontier);
+                const children=uniqueIds([
+                    ...possible.filter(e=>parents.has(refId(e.data.parent_sample))).map(e=>e.entry_id),
+                    ...cuts.filter(e=>parents.has(refId(e.data.parent_sample))).flatMap(e=>idsOf(e.data.children_samples))
+                ]).filter(id=>!seen.has(id));
+                if(!children.length)continue;
+                const producers=await readExperiments(ofType(await related(children,[api.EXP]),api.EXP));
+                const otherOutputs=new Set(producers.flatMap(e=>idsOf(e.data.samples)));
+                pending.push(...children.filter(id=>direct.has(id)||!otherOutputs.has(id)));
+            }
+            return [...known.values()].map(e=>({id:e.entry_id,name:nameOf(e)}))
+                .sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+        });
+        const sampleLife=id=>memo(cache,'life:'+id,async()=>{
+            const samples=new Map(), experiments=new Map(), cuts=new Map(), holders=new Map();
+            const seen=new Set(), pending=[id];
+            const add=(map,rows)=>rows.forEach(e=>map.set(e.entry_id,e));
+            while(pending.length) {
+                const frontier=uniqueIds(pending.splice(0)).filter(key=>!seen.has(key));
+                if(!frontier.length)break;
+                for(const key of frontier)seen.add(key);
+                const targets=new Set(frontier);
+                const [entries,refs]=await Promise.all([
+                    readSamples(frontier),related(frontier,[api.EXP,api.CUT])
+                ]);
+                add(samples,entries);
+                const [ex,cs]=await Promise.all([
+                    readExperiments(ofType(refs,api.EXP)),readCuts(ofType(refs,api.CUT))
+                ]);
+                const producers=ex.filter(e=>idsOf(e.data.samples).some(key=>targets.has(key)));
+                const relevantCuts=cs.filter(e=>targets.has(refId(e.data.parent_sample))||
+                    idsOf(e.data.children_samples).some(key=>targets.has(key)));
+                add(experiments,producers);add(cuts,relevantCuts);
+                // Only minimal identities of siblings are needed to identify the centre A.
+                // Their provenance and measurements are never traversed.
+                const [holderRows,context]=await Promise.all([
+                    readHolders(producers.map(e=>refId(e.data.substrate_holder))),
+                    readSamples([...producers.flatMap(e=>idsOf(e.data.samples)),
+                        ...entries.map(e=>refId(e.data.substrate))])
+                ]);
+                add(holders,holderRows);add(samples,context);
+                const graph=api.build([...samples.values()],[...experiments.values()],
+                    [...holders.values()],[...cuts.values()]);
+                // Expand only physical parents of the selected chain.
+                pending.push(...[...graph.ancestry(id)].filter(key=>!seen.has(key)));
+            }
+            if(!samples.has(id))throw Error('Selected sample archive unavailable');
+            return {samples:[...samples.values()],experiments:[...experiments.values()],
+                cuts:[...cuts.values()],detailsLoaded:true,
+                ...api.build([...samples.values()],[...experiments.values()],[...holders.values()],[...cuts.values()])};
+        });
+        return {runs,runSamples,sampleLife,
+            panel:(key,load)=>memo(panels,key,load,48),
+            dataset:(key,load)=>memo(datasets,key,load,12)};
+    }
     async function discover(base,life,id) {
         const stages=lineage(life,id), issues=[];
         const selectedIds=new Set(stages.map(s=>s.id));
         const experiments=(life.experiments||[]).filter(e=>(e.data.samples||[]).some(r=>selectedIds.has(refId(r))));
-        let details=[];
+        let details=life.detailsLoaded?experiments:[];
         try {
-            details=await archives(base,experiments.map(e=>e.entry_id),{m_def:'*',lab_id:'*',datetime:'*',samples:'*',
-                growth_run_logfiles:{reference:'*'},substrate_holder:{reference:'*',name:'*',lab_id:'*'},characterization:{
-                    afm:{reference:'*'},hall:{reference:'*'},xrd:{reference:'*',sample_id:'*'},light_microscopy:{reference:'*'}}});
+            if(!life.detailsLoaded)details=await archives(base,experiments.map(e=>e.entry_id),experimentFields);
         } catch(e) { issues.push('Experiment details unavailable: '+e.message); }
         const expanded=new Map(details.map(e=>[e.entry_id,e]));
         const links=experimentLinks({...life,experiments:experiments.map(e=>expanded.get(e.entry_id)||e)},id,stages);
-        // Search only entries referencing the selected physical lineage.
-        try {
-            const entries=await pages(base,'/entries/query',{'entry_references.target_entry_id':{any:stages.map(s=>s.id)}},
-                {include:['entry_id','entry_type','entry_name','upload_id']});
-            const candidates=entries.filter(e=>methodOf(e.entry_type));
-            for (let i=0;i<candidates.length;i+=100) {
-                const chunk=candidates.slice(i,i+100);
-                const info=await archives(base,chunk.map(e=>e.entry_id),{m_def:'*',samples:'*',datetime:'*',start_time:'*',name:'*'});
-                for (const e of info) {
-                    const method=methodOf(e.data.m_def)||methodOf(chunk.find(x=>x.entry_id===e.entry_id)?.entry_type);
-                    if (!method) continue;
-                    for (const match of matchMeasurement(life,id,stages,e.data))
-                        links.push({id:e.entry_id,method,...match});
-                }
-            }
-        } catch(e) { issues.push('Measurement discovery incomplete: '+e.message); }
-        // Run-wide in-situ references are read separately; no large arrays.
-        for (const growth of links.filter(x=>x.method==='Growth'&&!x.manual)) {
-            try {
-                const [e]=await archives(base,[growth.id],{m_def:'*',shutters:{name:'*'},steps:{in_situ_characterization:{
-                    rheed:{reference:'*'},laser_reflectance:{reference:'*',laser_reflectance_intensity:{value:'*',time:'*'}},pyrometry:{method:'*'}}}});
-                if (!e) { issues.push('Growth logfile unavailable: '+growth.run); continue; }
-                if ((e.data.shutters||[]).length) links.push({...growth,method:'Shutters'});
-                for (const step of e.data.steps||[]) {
-                    const c=step.in_situ_characterization||{};
-                    for (const [field,method] of [['rheed','RHEED'],['laser_reflectance','Reflectometry']]) {
-                        for (const r of c[field]||[]) {
-                            const target=refId(r);
-                            if (method==='Reflectometry') {
-                                const lr=reflectometryLink(growth,r);
-                                if(lr) links.push(lr);
-                            } else if (target) links.push({...growth,id:target,method});
+        // Find existing measurement references and run data concurrently.
+        const growthLinks=links.filter(x=>x.method==='Growth'&&!x.manual);
+        await Promise.all([
+            (async()=>{
+                try {
+                    const entries=await pages(base,'/entries/query',{'entry_references.target_entry_id':{any:stages.map(s=>s.id)}},
+                        {include:['entry_id','entry_type','entry_name','upload_id']});
+                    const candidates=entries.filter(e=>methodOf(e.entry_type));
+                    for (let i=0;i<candidates.length;i+=100) {
+                        const chunk=candidates.slice(i,i+100);
+                        const info=await archives(base,chunk.map(e=>e.entry_id),{m_def:'*',samples:'*',datetime:'*',start_time:'*',name:'*'});
+                        for (const e of info) {
+                            const method=methodOf(e.data.m_def)||methodOf(chunk.find(x=>x.entry_id===e.entry_id)?.entry_type);
+                            if (!method) continue;
+                            for (const match of matchMeasurement(life,id,stages,e.data))
+                                links.push({id:e.entry_id,method,...match});
                         }
                     }
-                    if ((c.pyrometry||[]).length) links.push({...growth,method:'Pyrometry'});
-                }
-            } catch(e) { issues.push('In-situ index incomplete: '+e.message); }
-        }
+                } catch(e) { issues.push('Measurement discovery incomplete: '+e.message); }
+            })(),
+            (async()=>{
+                try {
+                    const data=await archives(base,uniqueIds(growthLinks.map(x=>x.id)),{m_def:'*',shutters:{name:'*'},steps:{in_situ_characterization:{
+                        rheed:{reference:'*'},laser_reflectance:{reference:'*',laser_reflectance_intensity:{value:'*',time:'*'}},pyrometry:{method:'*'}}}});
+                    const byId=new Map(data.map(e=>[e.entry_id,e]));
+                    for (const growth of growthLinks) {
+                        const e=byId.get(growth.id);
+                        if (!e) { issues.push('Growth logfile unavailable: '+growth.run); continue; }
+                        if ((e.data.shutters||[]).length) links.push({...growth,method:'Shutters'});
+                        for (const step of e.data.steps||[]) {
+                            const c=step.in_situ_characterization||{};
+                            for (const [field,method] of [['rheed','RHEED'],['laser_reflectance','Reflectometry']]) {
+                                for (const r of c[field]||[]) {
+                                    const target=refId(r);
+                                    if (method==='Reflectometry') {
+                                        const lr=reflectometryLink(growth,r);
+                                        if(lr) links.push(lr);
+                                    } else if (target) links.push({...growth,id:target,method});
+                                }
+                            }
+                            if ((c.pyrometry||[]).length) links.push({...growth,method:'Pyrometry'});
+                        }
+                    }
+                } catch(e) { issues.push('In-situ index incomplete: '+e.message); }
+            })()
+        ]);
         return {stages,links:uniqueLinks(links),issues};
     }
-    async function history(base,life,id) {
-        const api=root.PdiSampleLifecycle;
+    async function history(base,life,id,api=root.PdiSampleLifecycle,getPages=pages,getArchives=archives) {
         const cuts=(life.cuts||[]).map(e=>({...e,type:'sample_cut'}));
-        const rest=await Promise.all(Object.entries(processTypes).map(async ([type,schema])=>
-            (await api.query(base,schema,api.treatmentFields,false)).map(e=>({...e,type}))));
+        const ids=lineage(life,id).map(s=>s.id);
+        const rest=await Promise.all(Object.entries(processTypes).map(async ([type,schema])=>{
+            const candidates=await getPages(base,'/entries/query',{and:[
+                {'section_defs.definition_qualified_name':schema},
+                {'entry_references.target_entry_id':{any:ids}}
+            ]},{include:['entry_id']});
+            const rows=await getArchives(base,uniqueIds(candidates.map(e=>e.entry_id)),api.treatmentFields);
+            return rows.map(e=>({...e,type}));
+        }));
         const index=api.indexTreatments([...cuts,...rest.flat()]);
         const rows=api.treatmentsForSample(index,life,id,e=>dateOf(e.data));
         const output=rows.map(e=>({...e,label:labels[e.type]}));
@@ -356,8 +512,8 @@
         const loadingText=node('p','Loading…');panel.append(loadingText);
         renderPanel(method,panel).catch(e=>panel.append(node('p','Could not load '+method+': '+e.message))).finally(()=>loadingText.remove());
     }
-    function mount({life,id,base,host}) {
-        const doc=host.ownerDocument, selected=life.byId.get(id), active=new Map(), alive=()=>host.isConnected&&host.dataset.sample===id;
+    function mount({life,id,base,host,cache}) {
+        const doc=host.ownerDocument, selected=life.byId.get(id), active=new Map(), alive=()=>layout.isConnected&&host.dataset.sample===id;
         host.dataset.sample=id;
         host.replaceChildren();
         const node=(tag,text,cls)=>{const e=doc.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e;};
@@ -368,6 +524,8 @@
         const scope=node('select');for (const [v,t] of [['all','Full sample history'],['current','Current sample only'],['substrate','Original substrate only']]){const o=node('option',t);o.value=v;scope.append(o);}
         scope.setAttribute('aria-label','Data scope');menu.append(scope);
         let catalog={stages:lineage(life,id),links:[],issues:[]}, loading=true;
+        const panelData=(key,load)=>cache?cache.panel(key,load):load();
+        const datasetData=(key,load)=>cache?cache.dataset(key,load):load();
         const urlFor=e=>root.PdiSampleLifecycle.entryUrl(base,e.upload_id,e.entry_id,root.NOMAD_GUI_VERSION);
         const linkFor=e=>{if(!e.upload_id||!e.entry_id)return node('span','Entry link unavailable');const a=node('a','Open NOMAD entry ↗');a.href=urlFor(e);a.target='_blank';a.rel='noopener';return a;};
         const scoped=()=>catalog.links.filter(x=>scope.value==='all'||(scope.value==='current'?x.stageIds.includes(id):catalog.stages.some(s=>x.stageIds.includes(s.id)&&s.scope==='Original substrate')));
@@ -396,14 +554,14 @@
                 }return;
             }
             if(method==='Layer structure') {
-                const layers=await loadLayers(base,id);
+                const layers=await panelData('layers:'+id,()=>loadLayers(base,id));
                 if(layers.length) panel.append(renderLayerTable(layers,node,linkFor));
                 else panel.append(node('p','No layer references available.'));
                 return;
             }
             if(method==='Process history') {
                 panel.append(node('p','Full verified process history (independent of measurement scope).'));
-                const rows=await history(base,life,id);
+                const rows=await panelData('history:'+id,()=>history(base,life,id));
                 for(const e of rows){const p=node('div',e.label+' · '+nameOf(e)+' · '+(dateOf(e.data)||'Undated'),'dossier-dataset');p.append(node('br'),linkFor(e));panel.append(p);}
                 if(!rows.length) panel.append(node('p','No verified processing steps found.'));
                 return;
@@ -416,7 +574,7 @@
                 try {
                     const fields={m_def:'*',name:'*',lab_id:'*',datetime:'*',figures:'*'};
                     if(method==='AFM')fields.results={image:'*',crop_image:'*',roughness:'*',scale:'*',surface_features:'*'};
-                    const [e]=await archives(base,[item.id],fields);
+                    const [e]=await datasetData(item.id+':'+(method==='AFM'?'afm':'figures'),()=>archives(base,[item.id],fields));
                     if(!e)throw Error('Entry inaccessible');
                     card.append(node('h3',nameOf(e)),linkFor(e));
                     if(method==='AFM')for(const r of e.data.results||[]) {
@@ -454,7 +612,7 @@
         }
         scope.onchange=()=>{for(const method of active.keys())if(!summary(method))closeDossierPanel(active,method);renderMenu();};
         renderMenu();open('Overview');
-        discover(base,life,id).then(data=>{if(!alive())return;catalog=data;loading=false;status.textContent=data.issues.length?data.issues.join(' · '):'Linked data discovered. Select one or more methods.';renderMenu();}).catch(e=>{if(alive()){loading=false;status.textContent=e.message;renderMenu();}});
+        panelData('discover:'+id,()=>discover(base,life,id)).then(data=>{if(!alive())return;catalog=data;loading=false;status.textContent=data.issues.length?data.issues.join(' · '):'Linked data discovered. Select one or more methods.';renderMenu();}).catch(e=>{if(alive()){loading=false;status.textContent=e.message;renderMenu();}});
     }
-    return {growthGroups,layerSummary,loadLayers,renderLayerTable,openDossierPanel,closeDossierPanel,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,mount};
+    return {growthGroups,layerSummary,loadLayers,renderLayerTable,openDossierPanel,closeDossierPanel,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,history,createCatalog,mount};
 });
