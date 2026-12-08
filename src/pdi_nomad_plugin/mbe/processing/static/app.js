@@ -327,18 +327,22 @@ function originalSubstrateFields(data) {
 
 let sampleLifecycle;
 
-function processingSampleSearchIds(entry, identifiersOnly = false) {
-    const related = [
-        ...sampleLifecycle.ancestry(entry.entry_id),
-        PdiSampleLifecycle.refId(entry.data.substrate)
-    ];
-    const records = [entry, ...related.map(id => sampleLifecycle.byId.get(id))];
-    return [...new Set(records.filter(Boolean).flatMap(record => [
-        record.data.lab_id, record.data.crystal_id, record.data.charge_id,
-        ...(identifiersOnly ? [] : [
-            record.entry_id, record.entry_name, record.data.name, record.data.supplier_id
-        ])
-    ]).filter(Boolean))];
+function extendedChargeId(value) {
+    const tail = String(value || '').trim().split('_').pop().trim();
+    // Same short identifier format as Substrate Intake OCR.
+    return /^[A-Za-z]{1,6}[\s-]*\d{3,8}$/.test(tail)
+        ? tail.replace(/[\s-]+/g, '') : '';
+}
+
+function processingExtendedChargeIds(entry) {
+    const records = [entry, ...[...sampleLifecycle.ancestry(entry.entry_id)]
+        .map(id => sampleLifecycle.byId.get(id)).filter(Boolean)];
+    for (const record of [...records]) {
+        const base = sampleLifecycle.byId.get(PdiSampleLifecycle.refId(record.data.substrate));
+        if (base) records.push(base);
+    }
+    return [...new Set(records.map(record => extendedChargeId(record.data.charge_id))
+        .filter(Boolean))];
 }
 
 async function loadSubstrates() {
@@ -353,8 +357,7 @@ async function loadSubstrates() {
             entryId: entry.entry_id, uploadId: entry.upload_id,
             labId: data.lab_id || data.name || entry.entry_name || entry.entry_id,
             schema: data.m_def, sampleCategory: sampleLifecycle.sampleCategory(entry), ...fields,
-            searchIds: processingSampleSearchIds(entry),
-            dropdownIds: processingSampleSearchIds(entry, true),
+            extendedChargeIds: processingExtendedChargeIds(entry),
             geometry: sampleLifecycle.rootFields(entry).geometry,
             processed: data.processed === true,
             selected: false
@@ -465,8 +468,7 @@ async function loadSubstrates() {
                     schema: data.m_def,
                     uploadId: uploadId,
                     labId: data.lab_id,
-                    searchIds: processingSampleSearchIds({entry_id: childId, data}),
-                    dropdownIds: processingSampleSearchIds({entry_id: childId, data}, true),
+                    extendedChargeIds: processingExtendedChargeIds({entry_id: childId, data}),
                     material: fields.material,
                     formula: fields.formula,
                     crystalId: fields.crystalId,
@@ -642,27 +644,14 @@ function substrateSampleSize(geometry) {
     return '';
 }
 
-function processingSampleMatchesSearch(sample, search) {
-    const query = String(search || '').trim().toLowerCase();
-    if (!query) return true;
-    const ids = [
-        sample.labId, processingCutShortId(sample),
-        sample.crystalId, sample.chargeId, ...(sample.searchIds || [])
-    ].filter(Boolean).map(id => String(id).toLowerCase());
-    const searchable = [
-        ...ids, sample.material, sample.formula, sample.orientation
-    ].filter(Boolean).join(' ').toLowerCase();
-    if (searchable.includes(query)) return true;
-
-    // IDs are often written with different spaces, hyphens or underscores.
-    const compact = value => value.replace(/[\s_.-]+/g, '');
-    const normalized = compact(query);
-    return Boolean(normalized) && ids.some(id => compact(id).includes(normalized));
+function matchesExtendedCharge(sample, id) {
+    return !id || (sample.extendedChargeIds || []).some(
+        charge => charge.toLowerCase() === id.toLowerCase()
+    );
 }
 
-function filteredSubstrates(ignoreSearch = false) {
-    const search = document.getElementById('substrateSearch').value.trim().toLowerCase();
-    const selectedId = document.getElementById('availableIdFilter')?.value;
+function filteredSubstrates(ignoreCharge = false) {
+    const selectedId = document.getElementById('chargeIdFilter').value;
     const sampleType = document.getElementById('sampleTypeFilter').value;
     const material = document.getElementById('materialFilter').value;
     const sampleSize = document.getElementById('sampleSizeFilter').value;
@@ -670,9 +659,7 @@ function filteredSubstrates(ignoreSearch = false) {
     const status = document.getElementById('statusFilter').value;
     return substrates.filter(function(substrate) {
         return (!sampleType || substrate.sampleCategory === sampleType) &&
-            (ignoreSearch || (selectedId
-                ? processingDropdownIds(substrate).includes(selectedId)
-                : processingSampleMatchesSearch(substrate, search))) &&
+            (ignoreCharge || matchesExtendedCharge(substrate, selectedId)) &&
             (!material || substrate.material === material) &&
             (!sampleSize || substrateSampleSize(substrate.geometry) === sampleSize) &&
             (!orientation || substrate.orientation === orientation) &&
@@ -680,36 +667,29 @@ function filteredSubstrates(ignoreSearch = false) {
     });
 }
 
-function processingDropdownIds(sample) {
-    return [
-        sample.labId, processingCutShortId(sample), sample.crystalId, sample.chargeId,
-        ...(sample.dropdownIds || [])
-    ].filter(Boolean).map(String);
-}
-
-function availableProcessingIds(samples) {
-    const ids = samples.filter(s => !processingCutUnavailable(s)).flatMap(processingDropdownIds);
-    return [...new Set(ids)].sort(
+function populateChargeIds() {
+    const select = document.getElementById('chargeIdFilter');
+    const unique = new Map();
+    for (const sample of filteredSubstrates(true)) {
+        if (processingCutUnavailable(sample)) continue;
+        for (const id of sample.extendedChargeIds || []) {
+            if (!unique.has(id.toLowerCase())) unique.set(id.toLowerCase(), id);
+        }
+    }
+    const ids = [...unique.values()].sort(
         (a, b) => a.localeCompare(b, undefined, {numeric: true, sensitivity: 'base'})
     );
-}
-
-function populateAvailableProcessingIds() {
-    const select = document.getElementById('availableIdFilter');
-    const search = document.getElementById('substrateSearch');
-    const ids = availableProcessingIds(filteredSubstrates(true));
-    const selectedId = select.value;
+    const previous = select.value.toLowerCase();
     if (select.options.length !== ids.length + 1 ||
         ids.some((id, i) => select.options[i + 1].value !== id)) {
-        select.replaceChildren(new Option('All IDs', ''),
+        select.replaceChildren(new Option('All charge IDs', ''),
             ...ids.map(id => new Option(id, id)));
     }
-    select.value = ids.includes(selectedId) ? selectedId : '';
-    if (selectedId && !select.value) search.value = '';
+    select.value = unique.get(previous) || '';
 }
 
 function renderSubstrates() {
-    populateAvailableProcessingIds();
+    populateChargeIds();
     const container = document.getElementById('substrateResults');
     const visible = filteredSubstrates();
     container.innerHTML = '';
@@ -1365,12 +1345,12 @@ function selectIncomingSubstrate(entryId) {
     document.getElementById('sampleTypeFilter').value = selected.sampleCategory || '';
     selected.selected = true;
 
-    const searchInput =
-        document.getElementById('substrateSearch');
-
-    if (searchInput) {
-        searchInput.value = selected.labId;
-    }
+    populateChargeIds();
+    const chargeSelect = document.getElementById('chargeIdFilter');
+    const chargeOption = Array.from(chargeSelect.options).find(option =>
+        option.value && matchesExtendedCharge(selected, option.value)
+    );
+    chargeSelect.value = chargeOption?.value || '';
 
     renderSubstrates();
 
@@ -1696,14 +1676,7 @@ async function initialise() {
     }
 }
 
-document.getElementById('substrateSearch').addEventListener('input', function() {
-    document.getElementById('availableIdFilter').value = '';
-    renderSubstrates();
-});
-document.getElementById('availableIdFilter').addEventListener('change', function() {
-    document.getElementById('substrateSearch').value = this.value;
-    renderSubstrates();
-});
+document.getElementById('chargeIdFilter').addEventListener('change', renderSubstrates);
 ['materialFilter', 'sampleSizeFilter', 'orientationFilter', 'statusFilter'].forEach(function(id) { document.getElementById(id).addEventListener('change', renderSubstrates); });
 document.getElementById('selectAllButton').addEventListener('click', function() {
     filteredSubstrates().forEach(function(substrate) {

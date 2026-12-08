@@ -135,73 +135,66 @@ test('Sample Database navigation loads the actual dashboard route', () => {
     vm.runInNewContext(script,{window,document,URL});
     assert.equal(frame.src, 'https://example.test/nomad-oasis/dashboards/pdi-lab/samples?pdi_lab=1');
 });
-test('Processing searches compact sample IDs and linked substrate IDs without changing filters', () => {
+test('Processing extracts only extended charge IDs and inherits them through sample ancestry', () => {
     const fs = require('node:fs');
     const vm = require('node:vm');
     const source = fs.readFileSync(require('node:path').join(__dirname,
         '../../src/pdi_nomad_plugin/mbe/processing/static/app.js'), 'utf8');
     const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end));
-    const base = sample('substrate', SUBSTRATE, {lab_id:'B 3320', charge_id:'Mn-2276'});
-    const grown = sample('grown', STACK, {lab_id:'m8002_A', substrate:ref('substrate')});
-    const values = {
-        substrateSearch:'mn2276', sampleTypeFilter:'growth_sample',
-        materialFilter:'', sampleSizeFilter:'', orientationFilter:'', statusFilter:''
-    };
+    const base = sample('base', SUBSTRATE, {charge_id:'3202-0285-24_P99309'});
+    const grown = sample('grown', STACK, {lab_id:'m8002_A', substrate:ref('base')});
+    const child = sample('child', STACK, {parent_sample:ref('grown')});
     const context = vm.createContext({
-        sampleLifecycle:build([base, grown], [], [], []),
-        PdiSampleLifecycle:{refId},
-        document:{getElementById:id => ({value:values[id]})}
+        sampleLifecycle:build([base, grown, child], [], [], []),
+        PdiSampleLifecycle:{refId}
     });
-    vm.runInContext(
-        section('function processingSampleSearchIds(', 'async function loadSubstrates(') +
-        section('function processingSampleMatchesSearch(', 'function renderSubstrates(') +
-        section('function processingCutShortId(', 'function processingCutPositive('), context);
-    const ids = context.processingSampleSearchIds(grown);
-    assert.deepEqual(Array.from(context.processingSampleSearchIds(grown, true)).sort(),
-        ['B 3320', 'Mn-2276', 'm8002_A'].sort());
-    const row = {labId:'m8002_A', searchIds:ids, sampleCategory:'growth_sample', material:'SrTiO3'};
-    assert.equal(context.processingSampleMatchesSearch(row, 'B3320'), true);
-    assert.equal(context.processingSampleMatchesSearch(row, 'Mn2276'), true);
-    assert.equal(context.processingSampleMatchesSearch(row, 'M8002-A'), true);
-    assert.equal(context.processingSampleMatchesSearch(row, 'SrTiO3'), true);
-    assert.equal(context.processingSampleMatchesSearch(row, 'B3321'), false);
-    assert.equal(context.processingSampleMatchesSearch(row, '---'), false);
-    context.substrates = [row, {...row, sampleCategory:SUBSTRATE}];
-    assert.deepEqual(Array.from(context.filteredSubstrates()), [row]);
+    vm.runInContext(section('function extendedChargeId(', 'async function loadSubstrates('), context);
+    for (const entry of [base, grown, child]) {
+        assert.deepEqual(Array.from(context.processingExtendedChargeIds(entry)), ['P99309']);
+    }
+    assert.equal(context.extendedChargeId('0228-0025-25_B3320'), 'B3320');
+    assert.equal(context.extendedChargeId('0228_0025_25_Mn2276'), 'Mn2276');
+    assert.equal(context.extendedChargeId('Mn-2276'), 'Mn2276');
+    assert.equal(context.extendedChargeId('0228/0025/25'), '');
+    assert.equal(context.extendedChargeId('0228_0025_25'), '');
+    assert.equal(context.extendedChargeId(''), '');
 });
-test('Processing ID dropdown lists unique selectable IDs and follows other filters', () => {
+
+test('Charge dropdown contains only unique extended IDs, respects filters and preselects incoming sample', () => {
     const fs = require('node:fs');
     const vm = require('node:vm');
     const source = fs.readFileSync(require('node:path').join(__dirname,
         '../../src/pdi_nomad_plugin/mbe/processing/static/app.js'), 'utf8');
     const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end));
-    const values = {
-        substrateSearch:'B3320', sampleTypeFilter:SUBSTRATE,
-        materialFilter:'', sampleSizeFilter:'', orientationFilter:'', statusFilter:''
-    };
-    const select = {options:[], value:'B3320', replaceChildren(...options) { this.options = options; }};
+    const select = {options:[], value:'', replaceChildren(...options) { this.options = options; }};
+    const values = Object.fromEntries(['sampleTypeFilter', 'materialFilter',
+        'sampleSizeFilter', 'orientationFilter', 'statusFilter'].map(id => [id, {value:''}]));
+    values.sampleTypeFilter.value = SUBSTRATE;
+    const rows = [
+        {entryId:'s1', labId:'full_sample_1', extendedChargeIds:['B3320'], sampleCategory:SUBSTRATE},
+        {entryId:'s2', extendedChargeIds:['b3320'], sampleCategory:SUBSTRATE},
+        {entryId:'s3', extendedChargeIds:['B33201','Mn2276'], sampleCategory:SUBSTRATE},
+        {entryId:'old', extendedChargeIds:['OLD123'], historical:true, sampleCategory:SUBSTRATE},
+        {entryId:'g1', labId:'m8002_A', extendedChargeIds:['P99309'], sampleCategory:'growth_sample'},
+        {entryId:'g2', labId:'m8002_B', extendedChargeIds:[], sampleCategory:'growth_sample'}
+    ];
     const context = vm.createContext({
-        document:{getElementById:id => id === 'availableIdFilter' ? select : ({value:values[id]})},
+        document:{getElementById:id => id === 'chargeIdFilter' ? select : values[id]},
         Option:function(label, value) { this.label = label; this.value = value; },
         processingCutUnavailable:s => s.historical,
-        substrates:[
-            {labId:'sample_2', crystalId:'B3320', chargeId:'Mn2276', sampleCategory:SUBSTRATE},
-            {labId:'sample_10', crystalId:'B3320', sampleCategory:SUBSTRATE},
-            {labId:'old', crystalId:'OLD', sampleCategory:SUBSTRATE, historical:true},
-            {labId:'m8002_A', dropdownIds:['BASE'], sampleCategory:'growth_sample'}
-        ]
+        renderSubstrates() {},
+        substrates:rows
     });
-    vm.runInContext(
-        section('function processingSampleMatchesSearch(', 'function renderSubstrates(') +
-        section('function processingCutShortId(', 'function processingCutPositive('), context);
-    context.populateAvailableProcessingIds();
-    assert.deepEqual(Array.from(select.options, o => o.value),
-        ['', 'B3320', 'Mn2276', 'sample_2', 'sample_10']);
-    assert.equal(select.value, 'B3320');
-    select.value = 'sample_2';
-    assert.deepEqual(Array.from(context.filteredSubstrates(), row => row.labId), ['sample_2']);
-    values.sampleTypeFilter = 'growth_sample';
-    context.populateAvailableProcessingIds();
-    assert.deepEqual(Array.from(select.options, o => o.value), ['', 'BASE', 'm8002_A']);
+    vm.runInContext(section('function matchesExtendedCharge(', 'function renderSubstrates(') +
+        section('function selectIncomingSubstrate(', 'function configurePdiLabReturnButton('), context);
+    context.populateChargeIds();
+    assert.deepEqual(Array.from(select.options, o => o.value), ['', 'B3320', 'B33201', 'Mn2276']);
+    select.value = 'B3320';
+    assert.deepEqual(Array.from(context.filteredSubstrates(), r => r.entryId), ['s1', 's2']);
+    assert.equal(context.selectIncomingSubstrate('g1'), true);
+    assert.equal(select.value, 'P99309');
+    assert.equal(rows[4].selected, true);
+    assert.deepEqual(Array.from(select.options, o => o.value), ['', 'P99309']);
+    assert.equal(context.selectIncomingSubstrate('g2'), true);
     assert.equal(select.value, '');
 });
