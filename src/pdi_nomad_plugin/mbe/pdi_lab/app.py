@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
 
@@ -23,6 +24,19 @@ def dashboard_config_script():
         + str(gui_version)
         + ';</script>'
     )
+
+
+def dashboard_html(html, scripts):
+    # Prevent an older cached lifecycle helper from mixing with a newer view.
+    for filename in scripts:
+        fingerprint = sha256((STATIC_DIR / filename).read_bytes()).hexdigest()[:16]
+        marker = f'<script src="static/{filename}"></script>'
+        if html.count(marker) != 1:
+            raise RuntimeError(f'Dashboard script marker missing: {filename}')
+        html = html.replace(
+            marker, f'<script src="static/{filename}?v={fingerprint}"></script>'
+        )
+    return HTMLResponse(html, headers={'Cache-Control': 'no-store'})
 
 
 @app.get('/', response_class=HTMLResponse)
@@ -59,21 +73,27 @@ async def index():
     marker = '<script src="static/app.js"></script>'
     if shell.count(marker) != 1:
         raise RuntimeError('Workspace script marker missing')
-    return shell.replace(marker, injected + marker, 1)
+    return dashboard_html(shell.replace(marker, injected + marker, 1), ('app.js',))
 
 
 @app.get('/inventory', response_class=HTMLResponse)
 async def inventory():
     html = (TEMPLATE_DIR / 'inventory.html').read_text()
     injection = dashboard_config_script()
-    return html.replace('</head>', injection + '</head>', 1)
+    return dashboard_html(
+        html.replace('</head>', injection + '</head>', 1),
+        ('sample_lifecycle.js', 'inventory.js'),
+    )
 
 
 @app.get('/samples', response_class=HTMLResponse)
 async def samples():
     html = (TEMPLATE_DIR / 'samples.html').read_text(encoding='utf-8')
     injection = dashboard_config_script()
-    return html.replace('</head>', injection + '</head>', 1)
+    return dashboard_html(
+        html.replace('</head>', injection + '</head>', 1),
+        ('sample_lifecycle.js', 'sample_details.js'),
+    )
 
 
 @app.get('/static/pdi-lab-logo-420.png')
