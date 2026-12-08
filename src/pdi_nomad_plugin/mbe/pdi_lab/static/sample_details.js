@@ -328,6 +328,34 @@
         wrapper.append(table);
         return wrapper;
     }
+    function closeDossierPanel(active,method) {
+        const details=active.get(method);
+        if(!details) return;
+        active.delete(method);
+        if(root?.Plotly) for(const plot of details.querySelectorAll('.dossier-plot')) {
+            if(plot._fullLayout) root.Plotly.purge(plot);
+        }
+        details.remove();
+    }
+    function openDossierPanel(active,content,node,method,renderPanel) {
+        if(active.has(method)){active.get(method).open=true;return;}
+        const details=node('details',null,'dossier-panel');details.open=true;
+        const heading=node('summary',method);
+        const close=node('button','×','dossier-close');
+        close.type='button';
+        close.title='Close '+method;
+        close.setAttribute('aria-label','Close '+method);
+        close.onclick=event=>{
+            event.preventDefault();
+            event.stopPropagation();
+            closeDossierPanel(active,method);
+        };
+        heading.append(close);
+        const panel=node('div',null,'dossier-panel-body');
+        details.append(heading,panel);content.append(details);active.set(method,details);
+        const loadingText=node('p','Loading…');panel.append(loadingText);
+        renderPanel(method,panel).catch(e=>panel.append(node('p','Could not load '+method+': '+e.message))).finally(()=>loadingText.remove());
+    }
     function mount({life,id,base,host}) {
         const doc=host.ownerDocument, selected=life.byId.get(id), active=new Map(), alive=()=>host.isConnected&&host.dataset.sample===id;
         host.dataset.sample=id;
@@ -413,11 +441,7 @@
             }
         }
         function open(method) {
-            if(active.has(method)){active.get(method).open=true;return;}
-            const details=node('details',null,'dossier-panel');details.open=true;
-            details.append(node('summary',method));const panel=node('div',null,'dossier-panel-body');details.append(panel);content.append(details);active.set(method,details);
-            const loadingText=node('p','Loading…');panel.append(loadingText);
-            renderPanel(method,panel).catch(e=>panel.append(node('p','Could not load '+method+': '+e.message))).finally(()=>loadingText.remove());
+            openDossierPanel(active,content,node,method,renderPanel);
         }
         function renderMenu() {
             for(const b of [...menu.querySelectorAll('button')])b.remove();
@@ -429,9 +453,9 @@
                 b.onclick=()=>open(method);menu.append(b);
             }
         }
-        scope.onchange=()=>{for(const [method,panel] of active)if(!summary(method)){panel.remove();active.delete(method);}renderMenu();};
+        scope.onchange=()=>{for(const method of active.keys())if(!summary(method))closeDossierPanel(active,method);renderMenu();};
         renderMenu();open('Overview');
         discover(base,life,id).then(data=>{if(!alive())return;catalog=data;loading=false;status.textContent=data.issues.length?data.issues.join(' · '):'Linked data discovered. Select one or more methods.';renderMenu();}).catch(e=>{if(alive()){loading=false;status.textContent=e.message;renderMenu();}});
     }
-    return {growthGroups,layerSummary,loadLayers,renderLayerTable,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,mount};
+    return {growthGroups,layerSummary,loadLayers,renderLayerTable,openDossierPanel,closeDossierPanel,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,mount};
 });

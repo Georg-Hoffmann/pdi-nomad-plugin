@@ -132,3 +132,33 @@ test('layer table renders four shared headings and one linked row per layer',()=
     assert.equal(body.children[1].children[3].textContent,'La · 1E19 cm^-3');
     assert.equal(body.children[2].children[1].colSpan,3);
 });
+test('dossier panels can collapse, close completely and reopen without duplicates',async()=>{
+    const node=(tag,text,cls)=>({
+        tag,textContent:text,cls,children:[],
+        setAttribute(k,v){this[k]=v;},
+        append(...items){for(const item of items){item.parent=this;this.children.push(item);}},
+        remove(){if(this.parent)this.parent.children=this.parent.children.filter(x=>x!==this);}
+    });
+    const active=new Map(), content=node('div');
+    let renders=0;
+    const open=method=>Details.openDossierPanel(active,content,node,method,async()=>{renders++;});
+    open('Overview');open('Growth');
+    const original=active.get('Overview');
+    original.open=false;
+    open('Overview');
+    assert.equal(original.open,true);
+    assert.equal(content.children.length,2);
+    const close=original.children[0].children[0];
+    assert.equal(close['aria-label'],'Close Overview');
+    let prevented=false,stopped=false;
+    close.onclick({preventDefault(){prevented=true;},stopPropagation(){stopped=true;}});
+    assert.ok(prevented&&stopped);
+    assert.equal(active.has('Overview'),false);
+    assert.equal(content.children.length,1);
+    assert.equal(active.has('Growth'),true);
+    open('Overview');
+    assert.notEqual(active.get('Overview'),original);
+    assert.equal(content.children.length,2);
+    assert.equal(renders,3);
+    await Promise.resolve();
+});

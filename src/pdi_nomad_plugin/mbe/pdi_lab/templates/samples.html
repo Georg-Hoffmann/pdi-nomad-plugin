@@ -21,7 +21,10 @@ button{cursor:pointer}a{color:#653c8a}
 .dossier-menu button{text-align:left}.dossier-menu button:disabled{color:#a298aa;background:#eee9f2;cursor:default}
 .dossier-menu select{max-width:100%;font:inherit;padding:8px;border:1px solid #d8cce1;border-radius:6px}
 .dossier-panel{margin:0 0 16px;border:1px solid #e7deeb;background:white;border-radius:10px;overflow:hidden}
-.dossier-panel summary{font-weight:650;background:#f4eef9;padding:12px;cursor:pointer}
+.dossier-panel summary{position:relative;font-weight:650;background:#f4eef9;padding:12px 48px 12px 12px;cursor:pointer}
+.dossier-close{position:absolute;right:9px;top:50%;transform:translateY(-50%);width:28px;height:28px;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:#653c8a;font-size:21px;line-height:1}
+.dossier-close:hover{background:#e5d7ef;border-color:#d8cce1}
+.dossier-close:focus-visible{outline:2px solid #653c8a;outline-offset:1px}
 .dossier-panel-body{padding:12px}.dossier-content{min-width:0}
 .dossier-dataset{border:1px solid #e7deeb;border-radius:8px;padding:12px;margin-bottom:10px;overflow-wrap:anywhere}
 .dossier-dataset img{max-width:100%;max-height:520px;object-fit:contain;display:block;margin:8px 0}
