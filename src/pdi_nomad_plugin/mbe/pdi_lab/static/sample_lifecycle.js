@@ -130,7 +130,11 @@
         function growthRunsFor(id) {
             return [...new Set([...ancestry(id)].flatMap(a => [...(growthRuns.get(a) || [])]))];
         }
-        return {byId, parents, consumed, outputs, growthDescendants, ancestry, historyApplies, rootFields, available, growthRunsFor,
+        function sampleCategory(entry) {
+            return entry.data.m_def === STACK && [...ancestry(idOf(entry))].some(id => outputs.has(id))
+                ? 'growth_sample' : entry.data.m_def;
+        }
+        return {byId, parents, consumed, outputs, growthDescendants, ancestry, historyApplies, rootFields, available, growthRunsFor, sampleCategory,
             isStartingStack: id => ![...ancestry(id)].some(x => outputs.has(x))};
     }
     async function query(base, schema, fields = '*', exact = true) {

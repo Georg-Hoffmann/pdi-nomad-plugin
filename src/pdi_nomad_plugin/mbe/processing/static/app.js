@@ -337,7 +337,7 @@ async function loadSubstrates() {
         return {
             entryId: entry.entry_id, uploadId: entry.upload_id,
             labId: data.lab_id || data.name || entry.entry_name || entry.entry_id,
-            schema: data.m_def, ...fields,
+            schema: data.m_def, sampleCategory: sampleLifecycle.sampleCategory(entry), ...fields,
             geometry: sampleLifecycle.rootFields(entry).geometry,
             processed: data.processed === true,
             selected: false
@@ -633,7 +633,7 @@ function filteredSubstrates() {
     return substrates.filter(function(substrate) {
         const searchable = [substrate.labId, substrate.material, substrate.formula, substrate.crystalId, substrate.chargeId, substrate.orientation]
             .filter(Boolean).join(' ').toLowerCase();
-        return (!sampleType || substrate.schema === sampleType) &&
+        return (!sampleType || substrate.sampleCategory === sampleType) &&
             (!search || searchable.includes(search)) &&
             (!material || substrate.material === material) &&
             (!sampleSize || substrateSampleSize(substrate.geometry) === sampleSize) &&
@@ -1295,7 +1295,7 @@ function selectIncomingSubstrate(entryId) {
     }
 
     if (processingCutUnavailable(selected)) return false;
-    document.getElementById('sampleTypeFilter').value = selected.schema || '';
+    document.getElementById('sampleTypeFilter').value = selected.sampleCategory || '';
     selected.selected = true;
 
     const searchInput =
