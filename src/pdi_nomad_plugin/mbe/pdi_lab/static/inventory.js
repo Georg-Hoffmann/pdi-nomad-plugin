@@ -36,10 +36,7 @@ function refId(ref) {
 }
 
 function entryUrl(id, uploadId) {
-    if (!id || !uploadId) return '';
-    return API.replace(/\/api\/v1$/, '') +
-        '/gui/user/uploads/upload/id/' + encodeURIComponent(uploadId) +
-        '/entry/id/' + encodeURIComponent(id);
+    return PdiSampleLifecycle.entryUrl(API, uploadId, id, window.NOMAD_GUI_VERSION);
 }
 
 async function post(path, body) {

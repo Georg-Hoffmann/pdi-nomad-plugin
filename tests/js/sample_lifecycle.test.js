@@ -321,3 +321,14 @@ test('Recent entries requests only fifty metadata rows and searches on server', 
     await context.loadRecent(false);
     assert.equal(requests.length,2);
 });
+
+test('Entry links use the installed NOMAD GUI version and retain legacy routes',()=>{
+    const {entryUrl}=require('../../src/pdi_nomad_plugin/mbe/pdi_lab/static/sample_lifecycle.js');
+    assert.equal(entryUrl('/nomad-oasis/api/v1','u','e',2),
+        '/nomad-oasis/gui/v2/projects/u/entries/e');
+    assert.equal(entryUrl('/nomad-oasis/api/v1','u','e',1),
+        '/nomad-oasis/gui/user/uploads/upload/id/u/entry/id/e');
+    assert.equal(entryUrl('/api/v1/','u','e',2),'/gui/v2/projects/u/entries/e');
+    assert.equal(entryUrl('/api/v1','u','a/b',2),'/gui/v2/projects/u/entries/a%2Fb');
+    assert.equal(entryUrl('/api/v1','','e',2),'');
+});

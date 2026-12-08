@@ -11,6 +11,15 @@
     const EXP = 'pdi_nomad_plugin.mbe.processes.ExperimentMbePDI';
     const HOLDER = 'pdi_nomad_plugin.mbe.instrument.FilledSubstrateHolderPDI';
     const CUT = 'pdi_nomad_plugin.general.schema.SampleCutPDI';
+    function entryUrl(base, uploadId, entryId, guiVersion) {
+        if (!uploadId || !entryId) return '';
+        const prefix = base.replace(/\/api\/v1\/?$/, '');
+        const upload = encodeURIComponent(uploadId);
+        const entry = encodeURIComponent(entryId);
+        return Number(guiVersion) >= 2
+            ? prefix + '/gui/v2/projects/' + upload + '/entries/' + entry
+            : prefix + '/gui/user/uploads/upload/id/' + upload + '/entry/id/' + entry;
+    }
     function refId(ref) {
         return typeof ref === 'object' && ref ? refId(ref.reference) :
             typeof ref === 'string' ? ref.match(/\/archive\/([^/#?]+)/)?.[1] || null : null;
@@ -213,5 +222,5 @@
         const samples = [...subs, ...stacks];
         return {samples, cuts, experiments, ...build(samples, experiments, holders, cuts)};
     }
-    return {SUBSTRATE, STACK, EXP, HOLDER, CUT, refId, build, load, query, fields, treatmentFields, indexTreatments, treatmentsForSample};
+    return {SUBSTRATE, STACK, EXP, HOLDER, CUT, entryUrl, refId, build, load, query, fields, treatmentFields, indexTreatments, treatmentsForSample};
 });

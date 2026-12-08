@@ -368,8 +368,7 @@
         const scope=node('select');for (const [v,t] of [['all','Full sample history'],['current','Current sample only'],['substrate','Original substrate only']]){const o=node('option',t);o.value=v;scope.append(o);}
         scope.setAttribute('aria-label','Data scope');menu.append(scope);
         let catalog={stages:lineage(life,id),links:[],issues:[]}, loading=true;
-        const baseUrl=base.replace(/\/api\/v1$/,'');
-        const urlFor=e=>baseUrl+'/gui/user/uploads/upload/id/'+encodeURIComponent(e.upload_id)+'/entry/id/'+encodeURIComponent(e.entry_id);
+        const urlFor=e=>root.PdiSampleLifecycle.entryUrl(base,e.upload_id,e.entry_id,root.NOMAD_GUI_VERSION);
         const linkFor=e=>{if(!e.upload_id||!e.entry_id)return node('span','Entry link unavailable');const a=node('a','Open NOMAD entry ↗');a.href=urlFor(e);a.target='_blank';a.rel='noopener';return a;};
         const scoped=()=>catalog.links.filter(x=>scope.value==='all'||(scope.value==='current'?x.stageIds.includes(id):catalog.stages.some(s=>x.stageIds.includes(s.id)&&s.scope==='Original substrate')));
         const summary=method=>['Overview','Layer structure','Process history'].includes(method);

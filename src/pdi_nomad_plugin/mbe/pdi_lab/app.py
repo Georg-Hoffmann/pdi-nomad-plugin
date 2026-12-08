@@ -1,4 +1,5 @@
 import json
+from importlib.metadata import version
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -10,6 +11,18 @@ TEMPLATE_DIR = BASE_DIR / 'templates'
 STATIC_DIR = BASE_DIR / 'static'
 
 app = FastAPI()
+
+
+def dashboard_config_script():
+    api = config.services.api_base_path.rstrip('/') + '/api/v1'
+    gui_version = 2 if int(version('nomad-lab').split('.')[0]) >= 2 else 1
+    return (
+        '<script>window.NOMAD_API_BASE = '
+        + json.dumps(api)
+        + ';window.NOMAD_GUI_VERSION = '
+        + str(gui_version)
+        + ';</script>'
+    )
 
 
 @app.get('/', response_class=HTMLResponse)
@@ -29,10 +42,9 @@ async def index():
         '<script src="static/sample_lifecycle.js"></script>', ''
     )
     inventory = inventory.replace(marker, '<script>' + script + '</script>', 1)
-    api = config.services.api_base_path.rstrip('/') + '/api/v1'
     inventory = inventory.replace(
         '</head>',
-        '<script>window.NOMAD_API_BASE = ' + json.dumps(api) + ';</script></head>',
+        dashboard_config_script() + '</head>',
         1,
     )
 
@@ -53,16 +65,14 @@ async def index():
 @app.get('/inventory', response_class=HTMLResponse)
 async def inventory():
     html = (TEMPLATE_DIR / 'inventory.html').read_text()
-    api = config.services.api_base_path.rstrip('/') + '/api/v1'
-    injection = '<script>window.NOMAD_API_BASE = ' + json.dumps(api) + ';</script>'
+    injection = dashboard_config_script()
     return html.replace('</head>', injection + '</head>', 1)
 
 
 @app.get('/samples', response_class=HTMLResponse)
 async def samples():
     html = (TEMPLATE_DIR / 'samples.html').read_text(encoding='utf-8')
-    api = config.services.api_base_path.rstrip('/') + '/api/v1'
-    injection = '<script>window.NOMAD_API_BASE = ' + json.dumps(api) + ';</script>'
+    injection = dashboard_config_script()
     return html.replace('</head>', injection + '</head>', 1)
 
 
