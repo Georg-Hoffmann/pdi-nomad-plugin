@@ -314,7 +314,10 @@ test('Recent entries requests only fifty metadata rows and searches on server', 
     assert.equal(requests[0].payload.query.and[1].or[0].entry_name,'P99309');
     assert.equal(requests[1].payload.pagination.page_after_value,'next');
     assert.equal(requests[0].path,'/entries/query');
-    assert.ok(requests[0].payload.required.include.includes('entry_id'));
+    assert.deepEqual(Array.from(requests[0].payload.required.include), [
+        'entry_id', 'upload_id', 'entry_name', 'entry_type',
+        'entry_create_time', 'upload_create_time'
+    ]);
     await context.loadRecent(false);
     assert.equal(requests.length,2);
 });

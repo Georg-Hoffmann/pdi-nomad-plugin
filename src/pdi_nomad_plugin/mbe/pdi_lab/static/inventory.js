@@ -93,7 +93,7 @@ async function loadRecent(reset = true) {
         const result = await post('/entries/query', {
             owner:'visible', query:recentQuery(type,term), pagination,
             required:{include:['entry_id','upload_id','entry_name','entry_type',
-                'entry_create_time','upload_create_time','processed_time']},
+                'entry_create_time','upload_create_time']},
             ...(reset && !type && !term ? {
                 aggregations:{entryTypes:{terms:{quantity:'entry_type',size:200}}}
             } : {})
@@ -109,7 +109,7 @@ async function loadRecent(reset = true) {
             seen.add(r.entry_id);
             recent.push({id:r.entry_id, upload:r.upload_id || '',
                 name:r.entry_name || r.entry_id, type:r.entry_type || 'Other',
-                date:r.entry_create_time || r.upload_create_time || r.processed_time || ''});
+                date:r.entry_create_time || r.upload_create_time || ''});
         }
         if (!type && !term && reset) {
             const types = new Set(recent.map(r => r.type));
