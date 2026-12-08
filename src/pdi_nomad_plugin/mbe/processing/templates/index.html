@@ -19,16 +19,20 @@
     <div class="layout">
         <section class="panel">
             <h2>Select samples</h2>
-            <label for="sampleTypeFilter">Sample type</label>
-            <select id="sampleTypeFilter">
-                <option value="">All samples</option>
-                <option value="pdi_nomad_plugin.mbe.materials.SubstrateMbe">Substrate</option>
-                <option value="pdi_nomad_plugin.mbe.materials.ThinFilmStackMbePDI">Thin Film Stack</option>
-                <option value="growth_sample">Samples</option>
-            </select>
-            <label for="chargeIdFilter">Charge ID</label>
-            <select id="chargeIdFilter"><option value="">All charge IDs</option></select>
             <div class="filters">
+                <div>
+                    <label for="sampleTypeFilter">Sample type</label>
+                    <select id="sampleTypeFilter">
+                        <option value="">All samples</option>
+                        <option value="pdi_nomad_plugin.mbe.materials.SubstrateMbe">Substrate</option>
+                        <option value="pdi_nomad_plugin.mbe.materials.ThinFilmStackMbePDI">Thin Film Stack</option>
+                        <option value="growth_sample">Samples</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="chargeIdFilter">Charge ID</label>
+                    <select id="chargeIdFilter"><option value="">All charge IDs</option></select>
+                </div>
                 <div><label for="materialFilter">Material</label><select id="materialFilter"><option value="">All</option></select></div>
                 <div><label for="sampleSizeFilter">Sample size</label><select id="sampleSizeFilter"><option value="">All</option></select></div>
                 <div><label for="orientationFilter">Orientation</label><select id="orientationFilter"><option value="">All</option></select></div>
