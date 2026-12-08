@@ -147,7 +147,7 @@
                 method: 'POST', headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({owner: 'visible',
                     query: {'section_defs.definition_qualified_name': schema},
-                    pagination, required: {metadata: {entry_name: '*', upload_id: '*'}, data: fields}})
+                    pagination, required: {metadata: {entry_name: '*', upload_id: '*', mainfile: '*'}, data: fields}})
             });
             if (!response.ok) throw new Error('Sample provenance query failed: ' + schema + ' HTTP ' + response.status);
             const result = await response.json();
@@ -159,7 +159,7 @@
                 if (exact && archive.data.m_def !== schema) continue;
                 seen.add(id);
                 rows.push({entry_id: id, upload_id: row.upload_id || metadata.upload_id,
-                    entry_name: metadata.entry_name, data: archive.data});
+                    entry_name: metadata.entry_name, mainfile: metadata.mainfile, data: archive.data});
             }
             cursor = result.pagination?.next_page_after_value;
             if (!cursor) return rows;
@@ -168,10 +168,44 @@
         }
         throw new Error('Sample provenance pagination incomplete');
     }
+    const fields = names => Object.fromEntries(['m_def', ...names].map(n => [n, '*']));
+    const sampleFields = fields([
+        'lab_id', 'name', 'datetime', 'parent_sample', 'geometry', 'components',
+        'material', 'chemical_formula', 'crystal_properties', 'crystal_id',
+        'charge_id', 'supplier_id', 'as_delivered', 'fresh', 'processed', 'grown', 'tags'
+    ]);
+    const treatmentFields = fields([
+        'samples', 'parent_sample', 'children_samples', 'datetime', 'starting_time',
+        'start_time', 'ending_time', 'recipe', 'name', 'lab_id'
+    ]);
+    function indexTreatments(treatments) {
+        const bySample = new Map();
+        for (const treatment of treatments) {
+            const data = treatment.data || {};
+            const links = treatment.type === 'sample_cut'
+                ? [data.parent_sample, ...(data.children_samples || [])]
+                : data.samples || [];
+            for (const id of new Set(links.map(refId).filter(Boolean))) {
+                if (!bySample.has(id)) bySample.set(id, []);
+                bySample.get(id).push(treatment);
+            }
+        }
+        return bySample;
+    }
+    function treatmentsForSample(index, lifecycle, id, dateOf) {
+        const found = new Set();
+        for (const source of lifecycle?.ancestry(id) || [id]) {
+            for (const treatment of index.get(source) || []) {
+                if (!lifecycle || lifecycle.historyApplies(id, source, dateOf(treatment)))
+                    found.add(treatment);
+            }
+        }
+        return [...found];
+    }
     async function load(base) {
-        const fields = names => Object.fromEntries(['m_def', ...names].map(n => [n, '*']));
         const [subs, stacks, experiments, holders, cuts] = await Promise.all([
-            query(base, SUBSTRATE), query(base, STACK),
+            query(base, SUBSTRATE, sampleFields),
+            query(base, STACK, {...sampleFields, substrate:'*'}),
             query(base, EXP, fields(['lab_id', 'datetime', 'samples', 'substrate_holder'])),
             query(base, HOLDER, fields(['positions'])),
             query(base, CUT, fields(['name', 'lab_id', 'datetime', 'parent_sample', 'children_samples', 'number_of_samples']))
@@ -179,5 +213,5 @@
         const samples = [...subs, ...stacks];
         return {samples, cuts, ...build(samples, experiments, holders, cuts)};
     }
-    return {SUBSTRATE, STACK, EXP, HOLDER, CUT, refId, build, load, query};
+    return {SUBSTRATE, STACK, EXP, HOLDER, CUT, refId, build, load, query, fields, treatmentFields, indexTreatments, treatmentsForSample};
 });

@@ -50,12 +50,12 @@ async function loadTreatmentHistoryEntries() {
     ];
     const treatments = [];
     for (const definition of definitions) {
-        const recipes = await queryEntriesBySchema(definition.recipeSchema, 500, ['entry_id','entry_name','data']);
+        const recipes = await PdiSampleLifecycle.query(nomadApiBase(), definition.recipeSchema, PdiSampleLifecycle.fields(['name','lab_id']), false);
         const recipeNames = new Map(recipes.map(function(recipe) {
             const d = recipe.data || {};
             return [recipe.entry_id, d.name || d.lab_id || recipe.entry_name || recipe.entry_id];
         }));
-        const entries = await queryEntriesBySchema(definition.processSchema, 500, ['entry_id','upload_id','entry_name','data']);
+        const entries = await PdiSampleLifecycle.query(nomadApiBase(), definition.processSchema, PdiSampleLifecycle.treatmentFields, false);
         for (const entry of entries) {
             const data = entry.data || {};
             const recipeRef = referenceValue(data.recipe);
@@ -166,6 +166,7 @@ async function loadHolders() {
 
 let substrateCatalogState = [];
 let treatmentHistoryState = [];
+let treatmentHistoryIndex = new Map();
 
 
 function substrateStatus(substrate) {
@@ -1248,6 +1249,7 @@ async function savePendingTreatments() {
 
             treatmentHistoryState =
                 await loadTreatmentHistoryEntries();
+            treatmentHistoryIndex = PdiSampleLifecycle.indexTreatments(treatmentHistoryState);
 
             renderTreatmentHistory();
 
@@ -1787,7 +1789,7 @@ function treatmentHistoryForSubstrate(
     lineage.forEach(
         function(lineageSubstrate, index) {
 
-            treatmentHistoryState.forEach(
+            (treatmentHistoryIndex.get(lineageSubstrate.entryId) || []).forEach(
                 function(treatment) {
 
                     if (
@@ -2044,6 +2046,7 @@ async function initialiseTreatmentHistory() {
 
         treatmentHistoryState =
             await loadTreatmentHistoryEntries();
+        treatmentHistoryIndex = PdiSampleLifecycle.indexTreatments(treatmentHistoryState);
 
         renderTreatmentHistory();
 

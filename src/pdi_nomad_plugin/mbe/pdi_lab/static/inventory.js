@@ -53,69 +53,81 @@ async function post(path, body) {
 }
 
 async function archives(schema) {
-    const records = [];
-    const seen = new Set();
-    let cursor = null;
-
-    for (let page = 0; page < 200; page++) {
-        const pagination = {page_size: 100};
-        if (cursor) pagination.page_after_value = cursor;
-
-        const result = await post('/entries/archive/query', {
-            owner: 'visible',
-            query: {'section_defs.definition_qualified_name': schema},
-            pagination,
-            required: {metadata: {entry_name: '*', upload_id: '*'}, data: '*'}
-        });
-
-        for (const item of result.data || []) {
-            const archive = item.archive || {};
-            const metadata = archive.metadata || {};
-            const id = item.entry_id || metadata.entry_id;
-            if (!id || seen.has(id)) continue;
-            seen.add(id);
-            records.push({
-                id,
-                data: archive.data || {},
-                metadata
-            });
-        }
-
-        const next = result.pagination?.next_page_after_value;
-        if (!next) return records;
-        if (next === cursor) throw new Error('Pagination stalled: ' + schema);
-        cursor = next;
-    }
-    throw new Error('Pagination incomplete: ' + schema);
+    return PdiSampleLifecycle.query(API, schema, PdiSampleLifecycle.fields(['samples']), false);
 }
 
-async function allEntries() {
-    const records = [];
-    const seen = new Set();
-    let cursor = null;
+const recentPageSize = 50;
+let recentCursor = null;
+let recentGeneration = 0;
+let recentTotal = 0;
+let recentBusy = false;
+let recentTimer;
 
-    for (let page = 0; page < 200; page++) {
-        const pagination = {page_size: 200};
-        if (cursor) pagination.page_after_value = cursor;
+function recentQuery(type, term) {
+    const clauses = [];
+    if (type) clauses.push({entry_type:type});
+    if (term) clauses.push({or:[
+        {entry_name:term}, {entry_type:term}, {upload_id:term}, {entry_id:term}
+    ]});
+    return clauses.length > 1 ? {and:clauses} : clauses[0] || {};
+}
 
-        const result = await post('/entries/query', {
-            owner: 'visible',
-            pagination
-        });
-
-        for (const item of result.data || []) {
-            if (item.entry_id && !seen.has(item.entry_id)) {
-                records.push(item);
-                seen.add(item.entry_id);
-            }
-        }
-
-        const next = result.pagination?.next_page_after_value;
-        if (!next) return records;
-        if (next === cursor) throw new Error('Entry pagination stalled');
-        cursor = next;
+async function loadRecent(reset = true) {
+    if (!reset && (!recentCursor || recentBusy)) return;
+    if (reset) {
+        recentGeneration++;
+        recentCursor = null;
+        recent = [];
+        recentTotal = null;
+        el('recentRows').replaceChildren();
     }
-    throw new Error('Entry pagination incomplete');
+    const generation = recentGeneration;
+    recentBusy = true;
+    el('recentMore').disabled = true;
+    show('recentCount','Loading recent entries…');
+    try {
+        const type = el('entryType').value;
+        const term = el('entrySearch').value.trim();
+        const pagination = {page_size:recentPageSize, order_by:'entry_create_time', order:'desc'};
+        if (recentCursor) pagination.page_after_value = recentCursor;
+        const result = await post('/entries/query', {
+            owner:'visible', query:recentQuery(type,term), pagination,
+            required:{include:['entry_id','upload_id','entry_name','entry_type',
+                'entry_create_time','upload_create_time','processed_time']},
+            ...(reset && !type && !term ? {
+                aggregations:{entryTypes:{terms:{quantity:'entry_type',size:200}}}
+            } : {})
+        });
+        if (generation !== recentGeneration) return;
+        recentTotal = result.pagination?.total ?? null;
+        const next = result.pagination?.next_page_after_value || null;
+        if (next && next === recentCursor) throw new Error('Recent entries pagination stalled');
+        recentCursor = next;
+        const seen = new Set(recent.map(r => r.id));
+        for (const r of result.data || []) {
+            if (!r.entry_id || seen.has(r.entry_id)) continue;
+            seen.add(r.entry_id);
+            recent.push({id:r.entry_id, upload:r.upload_id || '',
+                name:r.entry_name || r.entry_id, type:r.entry_type || 'Other',
+                date:r.entry_create_time || r.upload_create_time || r.processed_time || ''});
+        }
+        if (!type && !term && reset) {
+            const types = new Set(recent.map(r => r.type));
+            for (const bucket of result.aggregations?.entryTypes?.terms?.data || []) {
+                if (typeof bucket.value === 'string') types.add(bucket.value);
+            }
+            el('entryType').replaceChildren(new Option('All entry types',''));
+            for (const value of [...types].sort()) el('entryType').add(new Option(value,value));
+        }
+        renderRecent();
+    } catch (error) {
+        if (generation === recentGeneration) show('recentCount','Recent entries unavailable: '+error.message);
+    } finally {
+        if (generation === recentGeneration) {
+            recentBusy = false;
+            el('recentMore').disabled = !recentCursor;
+        }
+    }
 }
 
 function materialOf(data) {
@@ -199,33 +211,32 @@ function renderMaterial(name, samples) {
         </div>
         <details>
             <summary>Show substrate names ▾</summary>
-            <div class="list">
-                ${samples.sort((a,b) =>
-                    a.name.localeCompare(b.name,undefined,{numeric:true})
-                ).map(s => {
-                    const label = `${safe(s.name)} · ${safe(s.size)}${s.processed ? ' · processed' : ''}`;
-                    const url = entryUrl(s.id, s.uploadId);
-                    return url
-                        ? `<a href="${safe(url)}" target="_blank" rel="noopener">${label}</a>`
-                        : `<span title="Upload ID missing">${label}</span>`;
-                }).join('')}
-            </div>
+            <div class="list"></div>
         </details>`;
+    const details = card.querySelector('details');
+    details.addEventListener('toggle', function() {
+        if (!details.open || details.dataset.loaded) return;
+        details.dataset.loaded = 'true';
+        const list = details.querySelector('.list');
+        list.innerHTML = samples.slice().sort((a,b) =>
+            a.name.localeCompare(b.name,undefined,{numeric:true})
+        ).map(s => {
+            const label = `${safe(s.name)} · ${safe(s.size)}${s.processed ? ' · processed' : ''}`;
+            const url = entryUrl(s.id, s.uploadId);
+            return url
+                ? `<a href="${safe(url)}" target="_blank" rel="noopener">${label}</a>`
+                : `<span title="Upload ID missing">${label}</span>`;
+        }).join('');
+    });
     return card;
 }
 
 let recent = [];
 
 function renderRecent() {
-    const type = el('entryType').value;
-    const query = el('entrySearch').value.trim().toLowerCase();
-    const rows = recent.filter(r =>
-        (!type || r.type === type) &&
-        (!query || [r.name,r.type,r.upload]
-            .join(' ').toLowerCase().includes(query))
-    );
+    const rows = recent;
+    show('recentCount', rows.length + (recentTotal === null ? '' : ' of ' + recentTotal) + ' entries · newest first');
 
-    show('recentCount', rows.length + ' entries · newest first');
     const body = el('recentRows');
     body.replaceChildren();
 
@@ -270,14 +281,15 @@ async function refresh() {
     el('refresh').disabled = true;
     show('error','');
     show('status','Reading NOMAD inventory…');
+    void loadRecent();
 
     try {
         const schemas = [
-            ...new Set([CUT,...Object.values(OPERATIONS).flat()])
+            ...new Set(Object.values(OPERATIONS).flat())
         ];
         const [lifecycle, results] = await Promise.all([
             PdiSampleLifecycle.load(API),
-            Promise.all([...schemas.map(archives), allEntries()])
+            Promise.all(schemas.map(archives))
         ]);
         const catalog = new Map(
             schemas.map((schema,index) => [schema,results[index]])
@@ -288,11 +300,8 @@ async function refresh() {
             .map(e => ({id:e.entry_id, data:e.data,
                 metadata:{upload_id:e.upload_id, entry_name:e.entry_name}})));
 
-        const uploadByEntry = new Map(
-            results[results.length - 1]
-                .filter(r => r.entry_id && r.upload_id)
-                .map(r => [r.entry_id, r.upload_id])
-        );
+        catalog.set(CUT, lifecycle.cuts);
+
         const parents = new Map();
         const cutParents = new Set();
 
@@ -341,8 +350,7 @@ async function refresh() {
                 }
                 return {
                     id: sub.id,
-                    uploadId: sub.metadata.upload_id ||
-                        uploadByEntry.get(sub.id) || '',
+                    uploadId: sub.metadata.upload_id || '',
                     name: String(sub.data.lab_id || sub.data.name ||
                         sub.metadata.entry_name || sub.id),
                     material: materialOf(sub.data),
@@ -421,30 +429,7 @@ async function refresh() {
             summary.appendChild(tile);
         }
 
-        recent = results[results.length-1].map(r => ({
-            id: r.entry_id,
-            upload: r.upload_id || '',
-            name: r.entry_name || r.entry_id,
-            type: r.entry_type || 'Other',
-            date: r.entry_create_time || r.upload_create_time ||
-                r.processed_time || ''
-        })).sort((a,b) =>
-            String(b.date).localeCompare(String(a.date))
-        );
-
-        const types = [...new Set(recent.map(r => r.type))].sort();
-        const previous = el('entryType').value;
-        el('entryType').replaceChildren(new Option('All entry types',''));
-        for (const type of types) {
-            el('entryType').add(new Option(type,type));
-        }
-        if (types.includes(previous)) el('entryType').value = previous;
-
-        renderRecent();
-        show('status',
-            `${samples.length} substrates · ${materials.size} materials · ` +
-            `${recent.length} NOMAD entries`
-        );
+        show('status',`${samples.length} substrates · ${materials.size} materials`);
 
     } catch (error) {
         show('error','Inventory incomplete: ' + error.message);
@@ -456,8 +441,18 @@ async function refresh() {
 }
 
 el('refresh').addEventListener('click',refresh);
-el('entryType').addEventListener('change',renderRecent);
-el('entrySearch').addEventListener('input',renderRecent);
+el('entryType').addEventListener('change', () => {
+    clearTimeout(recentTimer);
+    void loadRecent();
+});
+el('entrySearch').addEventListener('input', () => {
+    clearTimeout(recentTimer);
+    recentGeneration++;
+    recentCursor = null;
+    el('recentMore').disabled = true;
+    recentTimer = setTimeout(() => void loadRecent(), 350);
+});
+el('recentMore').addEventListener('click', () => void loadRecent(false));
 refresh();
 
 // Refresh only when the inventory page is entered or restored.

@@ -77,6 +77,7 @@ async function loadProcessTypes() {
 let substrates = [];
 let recipes = [];
 let treatmentHistoryState = [];
+let treatmentHistoryIndex = new Map();
 let processCounter = 0;
 
 function nomadArchiveReference(uploadId, entryId) {
@@ -175,11 +176,7 @@ function substrateStatus(substrate) {
 
     const processed = substrate.processed === true ||
         processingCutParentIds.has(substrate.entryId) ||
-        treatmentHistoryState.some(function(treatment) {
-            return treatmentReferencesSubstrate(
-                treatment, substrate.entryId
-            );
-        });
+        treatmentHistoryIndex.has(substrate.entryId);
 
     return processed ? 'processed' : 'unprocessed';
 }
@@ -228,7 +225,7 @@ async function loadTreatmentHistoryEntries() {
     const treatments = [];
     for (const [type, definition] of Object.entries(recipeSchemas)) {
         if (!definition.processSchema) continue;
-        const entries = await PdiSampleLifecycle.query(nomadApiBase(), definition.processSchema, '*', false);
+        const entries = await PdiSampleLifecycle.query(nomadApiBase(), definition.processSchema, PdiSampleLifecycle.treatmentFields, false);
         entries.forEach(function(entry) {
             treatments.push({
                 entryId: entry.entry_id,
@@ -267,15 +264,9 @@ function formatProcessingDateTime(value) {
 
 function treatmentHistoryForSubstrate(substrate) {
     // Follow verified Sample Cut parent links without changing NOMAD archives.
-    const entryIds = sampleLifecycle?.ancestry(substrate.entryId) || new Set([substrate.entryId]);
-    const rows = treatmentHistoryState.filter(function(treatment) {
-        return [...entryIds].some(function(entryId) {
-            return (!sampleLifecycle || sampleLifecycle.historyApplies(substrate.entryId, entryId, treatmentDate(treatment))) &&
-                treatmentReferencesSubstrate(treatment, entryId);
-        });
-    }).map(function(treatment) {
-        return {treatment: treatment};
-    });
+    const rows = PdiSampleLifecycle.treatmentsForSample(
+        treatmentHistoryIndex, sampleLifecycle, substrate.entryId, treatmentDate
+    ).map(treatment => ({treatment}));
 
     rows.sort(function(a, b) {
         return String(treatmentDate(a.treatment))
@@ -1514,6 +1505,7 @@ function refreshProcessingData(options) {
 
         substrates = freshSubstrates;
         treatmentHistoryState = freshHistory;
+        treatmentHistoryIndex = PdiSampleLifecycle.indexTreatments(freshHistory);
 
         if (catalogs) {
             recipes = freshRecipes;
@@ -1633,6 +1625,7 @@ async function initialise() {
             ? catalogResults[1].value : [];
         treatmentHistoryState = catalogResults[2].status === 'fulfilled'
             ? catalogResults[2].value : [];
+        treatmentHistoryIndex = PdiSampleLifecycle.indexTreatments(treatmentHistoryState);
 
         window.processingCatalogErrors = catalogErrors;
         populateFilter('materialFilter', substrates.map(function(s) { return s.material; }));

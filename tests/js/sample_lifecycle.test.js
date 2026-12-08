@@ -237,3 +237,84 @@ test('Dashboard writes growth parent to new stack only and verifies inherited la
     await client.ensureGrowthParent('output', input, {data:{m_def:SUBSTRATE}});
     assert.equal(writes.length, 1);
 });
+
+test('Compact lifecycle queries preserve graph, geometry and availability fields', async () => {
+    const {load, EXP, HOLDER, CUT} = require(
+        '../../src/pdi_nomad_plugin/mbe/pdi_lab/static/sample_lifecycle.js');
+    const oldFetch = global.fetch;
+    const requests = [];
+    const input = sample('input', SUBSTRATE, {geometry:geom, charge_id:'P99309', tags:['processed']});
+    const stack = sample('output', STACK, {lab_id:'G1_A', substrate:ref('input')});
+    const fixtures = {
+        [SUBSTRATE]:[input],
+        [STACK]:[stack],
+        [EXP]:[sample('run',EXP,{lab_id:'G1',samples:[ref('output')],substrate_holder:ref('holder')})],
+        [HOLDER]:[sample('holder',HOLDER,{positions:[{name:'A',substrate:ref('input')}]})],
+        [CUT]:[]
+    };
+    global.fetch = async (_, req) => {
+        const body = JSON.parse(req.body);
+        requests.push(body);
+        const schema = body.query['section_defs.definition_qualified_name'];
+        assert.notEqual(body.required.data, '*');
+        return {ok:true,json:async()=>({data:fixtures[schema].map(row => ({
+            entry_id:row.entry_id, archive:{metadata:{upload_id:'u',mainfile:'sample.yaml'},
+                data:Object.fromEntries(Object.entries(row.data).filter(([k])=>k in body.required.data))}
+        })),pagination:{}})};
+    };
+    try {
+        const result = await load('/api/v1');
+        assert.equal(requests.length,5);
+        assert.equal(requests[0].required.data.layers,undefined);
+        assert.equal(requests[1].required.data.layers,undefined);
+        assert.equal(result.available(result.byId.get('input')),false);
+        assert.deepEqual(result.rootFields(result.byId.get('output')).geometry,geom);
+        assert.equal(result.rootFields(result.byId.get('output')).charge_id,'P99309');
+        assert.equal(result.byId.get('input').mainfile,'sample.yaml');
+    } finally { global.fetch = oldFetch; }
+});
+
+test('Indexed processing history deduplicates multi-sample references and excludes later parent treatments', () => {
+    const {indexTreatments,treatmentsForSample} = require(
+        '../../src/pdi_nomad_plugin/mbe/pdi_lab/static/sample_lifecycle.js');
+    const samples = [sample('parent',SUBSTRATE),sample('child',STACK,{
+        parent_sample:ref('parent'),datetime:'2026-01-03'})];
+    const life = build(samples,[],[],[]);
+    const before = {entryId:'before',type:'cleaning',data:{datetime:'2026-01-01',samples:[ref('parent'),ref('child'),ref('parent')]}};
+    const after = {entryId:'after',type:'annealing',data:{datetime:'2026-01-04',samples:[ref('parent')]}};
+    const cut = {entryId:'cut',type:'sample_cut',data:{datetime:'2026-01-03',parent_sample:ref('parent'),children_samples:[ref('child')]}};
+    const index = indexTreatments([before,after,cut]);
+    assert.deepEqual(index.get('parent'),[before,after,cut]);
+    assert.deepEqual(treatmentsForSample(index,life,'child',t=>t.data.datetime),[before,cut]);
+    assert.equal(treatmentsForSample(index,life,'other',t=>t.data.datetime).length,0);
+});
+
+test('Recent entries requests only fifty metadata rows and searches on server', async () => {
+    const fs = require('node:fs'), vm = require('node:vm');
+    const source = fs.readFileSync(require('node:path').join(__dirname,
+        '../../src/pdi_nomad_plugin/mbe/pdi_lab/static/inventory.js'),'utf8');
+    const requests = [];
+    const elem = {value:'',disabled:false,replaceChildren(){},add(){}};
+    const controls = {entryType:{...elem,value:'SubstrateMbe'},entrySearch:{...elem,value:'P99309'}};
+    const context = vm.createContext({
+        el:id=>controls[id] || elem, show(){}, Option:function(){}, renderRecent(){},
+        post:async (path,payload)=>{
+            requests.push({path,payload});
+            return {data:[{entry_id:'e'+requests.length}],pagination:requests.length===1
+                ? {total:75,next_page_after_value:'next'}:{total:75}};
+        }
+    });
+    vm.runInContext('let recent = [];\n' + source.slice(source.indexOf('const recentPageSize'),source.indexOf('function materialOf')),context);
+    await context.loadRecent();
+    await context.loadRecent(false);
+    assert.equal(requests.length,2);
+    assert.equal(requests[0].payload.pagination.page_size,50);
+    assert.equal(requests[0].payload.pagination.order,'desc');
+    assert.equal(requests[0].payload.query.and[0].entry_type,'SubstrateMbe');
+    assert.equal(requests[0].payload.query.and[1].or[0].entry_name,'P99309');
+    assert.equal(requests[1].payload.pagination.page_after_value,'next');
+    assert.equal(requests[0].path,'/entries/query');
+    assert.ok(requests[0].payload.required.include.includes('entry_id'));
+    await context.loadRecent(false);
+    assert.equal(requests.length,2);
+});
