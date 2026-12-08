@@ -738,9 +738,12 @@ function renderSubstrateResults() {
 
         message.style.padding = '10px';
 
-        message.textContent = (position.sampleType || position.substrate?.sampleType) === 'thin_film_stack'
-            ? 'No matching available Thin Film Stacks found.'
-            : 'No matching available substrates found.';
+        const type = position.sampleType || position.substrate?.sampleType;
+        message.textContent = type === 'growth_sample'
+            ? 'No matching available Samples with linked Growth Run found.'
+            : type === 'thin_film_stack'
+                ? 'No matching available Thin Film Stacks found.'
+                : 'No matching available substrates found.';
 
         container.appendChild(
             message
@@ -871,7 +874,9 @@ async function initialiseSubstrates() {
                 entryId:entry.entry_id, uploadId:entry.upload_id,
                 entryName:entry.entry_name || entry.entry_id,
                 labId:data.lab_id || data.name || entry.entry_name || entry.entry_id,
-                sampleType:data.m_def === PdiSampleLifecycle.STACK ? 'thin_film_stack' : 'substrate',
+                sampleType:sampleLifecycle.sampleCategory(entry) === 'growth_sample'
+                    ? 'growth_sample'
+                    : data.m_def === PdiSampleLifecycle.STACK ? 'thin_film_stack' : 'substrate',
                 available:sampleLifecycle.available(entry) &&
                     (data.m_def !== PdiSampleLifecycle.STACK ||
                         Boolean(sampleLifecycle.byId.get(PdiSampleLifecycle.refId(data.substrate)))),
@@ -4018,7 +4023,9 @@ function substrateFitsPosition(substrate, position) {
 function positionDisplayState(position) {
     if (!position.position_usage) return 'empty';
     if (position.position_usage === 'substrate') {
-        return position.substrate ? (position.substrate.labId || position.substrate.entryName || 'Substrate') : 'Select substrate';
+        const type = position.sampleType || position.substrate?.sampleType;
+        const label = type === 'growth_sample' ? 'Sample' : type === 'thin_film_stack' ? 'Thin Film Stack' : 'Substrate';
+        return position.substrate ? (position.substrate.labId || position.substrate.entryName || label) : 'Select ' + label.toLowerCase();
     }
     if (position.position_usage === 'si_dummy') return 'Si dummy';
     if (position.position_usage === 'sapphire_dummy') return 'Sapphire / Al₂O₃ dummy';
@@ -4144,6 +4151,7 @@ function renderHolder() {
         {value: null, label: 'Empty'},
         {value: 'substrate', label: 'Substrate'},
         {value: 'thin_film_stack', label: 'Thin Film Stack'},
+        {value: 'growth_sample', label: 'Samples'},
         {value: 'si_dummy', label: 'Si dummy'},
         {value: 'sapphire_dummy', label: 'Sapphire / Al₂O₃ dummy'}
     ].forEach(function(item) {
@@ -4291,8 +4299,9 @@ function renderHolder() {
 function setPositionUsage(positionName, usage) {
     const position = experimentState.positions[positionName];
     if (!position) return;
-    const sampleType = usage === 'thin_film_stack' ? usage : 'substrate';
-    if (usage === 'thin_film_stack') usage = 'substrate';
+    const isStack = ['thin_film_stack', 'growth_sample'].includes(usage);
+    const sampleType = isStack ? usage : 'substrate';
+    if (isStack) usage = 'substrate';
     if (position.substrate && position.substrate.sampleType !== sampleType) {
         position.substrate = null;
         position.pendingTreatments = [];
