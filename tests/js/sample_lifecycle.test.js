@@ -332,3 +332,43 @@ test('Entry links use the installed NOMAD GUI version and retain legacy routes',
     assert.equal(entryUrl('/api/v1','u','a/b',2),'/gui/v2/projects/u/entries/a%2Fb');
     assert.equal(entryUrl('/api/v1','','e',2),'');
 });
+
+test('Inventory Overview renders version-correct links for substrates, stacks and recent entries',()=>{
+    const fs = require('node:fs'), vm = require('node:vm');
+    const Life = require('../../src/pdi_nomad_plugin/mbe/pdi_lab/static/sample_lifecycle.js');
+    const source = fs.readFileSync(require('node:path').join(__dirname,
+        '../../src/pdi_nomad_plugin/mbe/pdi_lab/static/inventory.js'),'utf8');
+    function node() {
+        return {children:[],dataset:{},open:true,
+            appendChild(x){this.children.push(x);},
+            append(...items){this.children.push(...items);},
+            replaceChildren(){this.children=[];},
+            addEventListener(event,fn){this[event]=fn;}
+        };
+    }
+    for (const guiVersion of [1,2]) {
+        const list = node(), details = node(), rows = node(), card = node();
+        details.querySelector = ()=>list;
+        card.querySelector = ()=>details;
+        const context = vm.createContext({
+            window:{NOMAD_API_BASE:'/nomad-oasis/api/v1',NOMAD_GUI_VERSION:guiVersion},
+            PdiSampleLifecycle:Life,
+            document:{getElementById:id=>id==='recentRows'?rows:node(),
+                createElement:tag=>tag==='div'?card:node()}
+        });
+        vm.runInContext(source.slice(0,source.indexOf('async function refresh()')),context);
+        const expected = id=>guiVersion===2
+            ? '/nomad-oasis/gui/v2/projects/u/entries/'+id
+            : '/nomad-oasis/gui/user/uploads/upload/id/u/entry/id/'+id;
+        for (const id of ['substrate','stack']) {
+            context.renderMaterial('Material',[{id,uploadId:'u',name:id,size:'10×10'}]);
+            delete details.dataset.loaded;
+            details.toggle();
+            assert.ok(list.innerHTML.includes('href="'+expected(id)+'"'));
+            assert.ok(list.innerHTML.includes('target="_blank"'));
+        }
+        vm.runInContext("recent = [{id:'recent',upload:'u',name:'recent'}]; renderRecent()",context);
+        assert.equal(rows.children[0].children[1].children[0].href,expected('recent'));
+        assert.equal(rows.children[0].children[1].children[0].target,'_blank');
+    }
+});
