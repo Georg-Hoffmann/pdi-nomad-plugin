@@ -740,7 +740,7 @@ function renderSubstrates() {
     });
 
     document.getElementById('substrateStatus').textContent =
-        visible.length + ' matching substrate' + (visible.length === 1 ? '' : 's') +
+        visible.length + ' matching sample' + (visible.length === 1 ? '' : 's') +
         '; ' + substrates.filter(function(item) { return item.selected; }).length + ' selected.';
 }
 
@@ -931,7 +931,7 @@ function updateSaveSummary() {
     const selectedCount = substrates.filter(function(item) { return item.selected; }).length;
     const count = document.querySelectorAll('.process-card').length;
     const status = document.getElementById('processStatus');
-    if (status) status.textContent = selectedCount + ' substrate(s) selected; ' + count + ' process(es) configured.';
+    if (status) status.textContent = selectedCount + ' sample(s) selected; ' + count + ' process(es) configured.';
 }
 
 function safePart(value) {
@@ -1184,7 +1184,7 @@ async function saveProcesses() {
     try { definitions = processDefinitions(); }
     catch (error) { status.textContent = 'Error: ' + error.message; return; }
     if (!uploadId) { status.textContent = 'Select a target upload first.'; return; }
-    if (!selected.length) { status.textContent = 'Select at least one substrate.'; return; }
+    if (!selected.length) { status.textContent = 'Select at least one sample.'; return; }
     if (!definitions.length) { status.textContent = 'Add at least one process.'; return; }
 
     // Validate every action before writing; never invoke a local PDI normalizer.
@@ -1556,7 +1556,7 @@ window.addEventListener('message', function(event) {
 async function initialise() {
     document.getElementById('sampleTypeFilter').addEventListener('change', renderSubstrates);
     try {
-        document.getElementById('substrateStatus').textContent = 'Loading substrates...';
+        document.getElementById('substrateStatus').textContent = 'Loading samples...';
 
         // Load uploads independently, even if a catalog request fails.
         await loadUploads();

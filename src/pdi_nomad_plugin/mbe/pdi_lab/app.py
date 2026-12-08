@@ -58,6 +58,14 @@ async def inventory():
     return html.replace('</head>', injection + '</head>', 1)
 
 
+@app.get('/samples', response_class=HTMLResponse)
+async def samples():
+    html = (TEMPLATE_DIR / 'samples.html').read_text(encoding='utf-8')
+    api = config.services.api_base_path.rstrip('/') + '/api/v1'
+    injection = '<script>window.NOMAD_API_BASE = ' + json.dumps(api) + ';</script>'
+    return html.replace('</head>', injection + '</head>', 1)
+
+
 @app.get('/static/pdi-lab-logo-420.png')
 async def sidebar_logo():
     return FileResponse(

@@ -22,9 +22,11 @@ test('five holder positions map to independent growth outputs, not a shared wafe
         assert.equal(lifecycle.available(lifecycle.byId.get('input'+pos)),false);
         assert.equal(lifecycle.available(lifecycle.byId.get('growth'+pos)),true);
         assert.equal(lifecycle.isStartingStack('growth'+pos),false);
+        assert.deepEqual(lifecycle.growthRunsFor('growth'+pos), ['M84315']);
         assert.deepEqual(lifecycle.rootFields(lifecycle.byId.get('growth'+pos)).geometry,geom);
     }
     assert.equal(lifecycle.isStartingStack('unrelated'),true);
+    assert.deepEqual(lifecycle.growthRunsFor('unrelated'), []);
 });
 test('cut, grow, overgrow, cut again: only physical leaves selectable', () => {
     const samples = [
@@ -48,6 +50,7 @@ test('cut, grow, overgrow, cut again: only physical leaves selectable', () => {
     assert.deepEqual(samples.filter(lifecycle.available).map(x=>x.entry_id),['cut1','cut2']);
     assert.deepEqual([...lifecycle.ancestry('cut1')],['cut1','second','first','child','wafer']);
     assert.equal(lifecycle.isStartingStack('cut1'),false);
+    assert.deepEqual(lifecycle.growthRunsFor('cut1'), ['G2', 'G1']);
     assert.equal(lifecycle.historyApplies('cut1','first','2026-01-04'),true);
     assert.equal(lifecycle.historyApplies('cut1','first','2026-01-06'),false);
     assert.equal(lifecycle.historyApplies('cut1','cut2','2026-01-04'),false);

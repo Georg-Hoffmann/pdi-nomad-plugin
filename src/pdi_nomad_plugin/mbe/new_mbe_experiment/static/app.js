@@ -1099,7 +1099,7 @@ function treatmentFilename(
 async function uploadTreatmentArchive() {
     throw new Error(
         'Treatment uploads from New MBE Experiment are disabled. ' +
-        'Use the dedicated Substrate Processing app and original NOMAD process schemas.'
+        'Use the dedicated Sample Processing app and original NOMAD process schemas.'
     );
 }
 
@@ -4554,7 +4554,7 @@ async function refreshSubstrateData() {
 function renderTreatmentQueue() {
     const container = document.getElementById('treatmentQueue');
     if (!container) return;
-    container.innerHTML = '<p class="small">Treatments are managed in the Substrate Processing app.</p>';
+    container.innerHTML = '<p class="small">Treatments are managed in the Sample Processing app.</p>';
 }
 
 

@@ -21,6 +21,7 @@
         const byHolder = new Map(holders.map(h => [idOf(h), h.data]));
         const parents = new Map(), consumed = new Set(), outputs = new Set();
         const cutChildren = new Set(), transitionTimes = new Map();
+        const growthRuns = new Map();
         function link(child, parent, date) {
             if (!child || !parent || child === parent) return;
             if (!parents.has(child)) parents.set(child, new Set());
@@ -47,6 +48,8 @@
                 const id = refId(output);
                 if (!id) continue;
                 outputs.add(id);
+                if (!growthRuns.has(id)) growthRuns.set(id, new Set());
+                growthRuns.get(id).add(data.lab_id || idOf(e) || 'Unknown run ID');
                 const name = byId.get(id)?.data.lab_id || output.lab_id || output.name;
                 const matches = positions.filter(p => data.lab_id && p.name &&
                     name === data.lab_id + '_' + p.name);
@@ -124,7 +127,10 @@
                 (entry.data.m_def === STACK ||
                     (!entry.data.grown && !(entry.data.tags || []).includes('grown')));
         }
-        return {byId, parents, consumed, outputs, growthDescendants, ancestry, historyApplies, rootFields, available,
+        function growthRunsFor(id) {
+            return [...new Set([...ancestry(id)].flatMap(a => [...(growthRuns.get(a) || [])]))];
+        }
+        return {byId, parents, consumed, outputs, growthDescendants, ancestry, historyApplies, rootFields, available, growthRunsFor,
             isStartingStack: id => ![...ancestry(id)].some(x => outputs.has(x))};
     }
     async function query(base, schema, fields = '*', exact = true) {
