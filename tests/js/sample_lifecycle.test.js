@@ -135,3 +135,35 @@ test('Sample Database navigation loads the actual dashboard route', () => {
     vm.runInNewContext(script,{window,document,URL});
     assert.equal(frame.src, 'https://example.test/nomad-oasis/dashboards/pdi-lab/samples?pdi_lab=1');
 });
+test('Processing searches compact sample IDs and linked substrate IDs without changing filters', () => {
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const source = fs.readFileSync(require('node:path').join(__dirname,
+        '../../src/pdi_nomad_plugin/mbe/processing/static/app.js'), 'utf8');
+    const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end));
+    const base = sample('substrate', SUBSTRATE, {lab_id:'B 3320', charge_id:'Mn-2276'});
+    const grown = sample('grown', STACK, {lab_id:'m8002_A', substrate:ref('substrate')});
+    const values = {
+        substrateSearch:'mn2276', sampleTypeFilter:'growth_sample',
+        materialFilter:'', sampleSizeFilter:'', orientationFilter:'', statusFilter:''
+    };
+    const context = vm.createContext({
+        sampleLifecycle:build([base, grown], [], [], []),
+        PdiSampleLifecycle:{refId},
+        document:{getElementById:id => ({value:values[id]})}
+    });
+    vm.runInContext(
+        section('function processingSampleSearchIds(', 'async function loadSubstrates(') +
+        section('function processingSampleMatchesSearch(', 'function renderSubstrates(') +
+        section('function processingCutShortId(', 'function processingCutPositive('), context);
+    const ids = context.processingSampleSearchIds(grown);
+    const row = {labId:'m8002_A', searchIds:ids, sampleCategory:'growth_sample', material:'SrTiO3'};
+    assert.equal(context.processingSampleMatchesSearch(row, 'B3320'), true);
+    assert.equal(context.processingSampleMatchesSearch(row, 'Mn2276'), true);
+    assert.equal(context.processingSampleMatchesSearch(row, 'M8002-A'), true);
+    assert.equal(context.processingSampleMatchesSearch(row, 'SrTiO3'), true);
+    assert.equal(context.processingSampleMatchesSearch(row, 'B3321'), false);
+    assert.equal(context.processingSampleMatchesSearch(row, '---'), false);
+    context.substrates = [row, {...row, sampleCategory:SUBSTRATE}];
+    assert.deepEqual(Array.from(context.filteredSubstrates()), [row]);
+});

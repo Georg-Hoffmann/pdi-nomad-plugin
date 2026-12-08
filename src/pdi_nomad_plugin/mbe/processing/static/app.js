@@ -326,6 +326,20 @@ function originalSubstrateFields(data) {
 }
 
 let sampleLifecycle;
+
+function processingSampleSearchIds(entry) {
+    const related = [
+        ...sampleLifecycle.ancestry(entry.entry_id),
+        PdiSampleLifecycle.refId(entry.data.substrate)
+    ];
+    const records = [entry, ...related.map(id => sampleLifecycle.byId.get(id))];
+    return [...new Set(records.filter(Boolean).flatMap(record => [
+        record.entry_id, record.entry_name,
+        record.data.lab_id, record.data.name, record.data.supplier_id,
+        record.data.crystal_id, record.data.charge_id
+    ]).filter(Boolean))];
+}
+
 async function loadSubstrates() {
     sampleLifecycle = await PdiSampleLifecycle.load(nomadApiBase());
     const accepted = sampleLifecycle.samples.filter(entry =>
@@ -338,6 +352,7 @@ async function loadSubstrates() {
             entryId: entry.entry_id, uploadId: entry.upload_id,
             labId: data.lab_id || data.name || entry.entry_name || entry.entry_id,
             schema: data.m_def, sampleCategory: sampleLifecycle.sampleCategory(entry), ...fields,
+            searchIds: processingSampleSearchIds(entry),
             geometry: sampleLifecycle.rootFields(entry).geometry,
             processed: data.processed === true,
             selected: false
@@ -448,6 +463,7 @@ async function loadSubstrates() {
                     schema: data.m_def,
                     uploadId: uploadId,
                     labId: data.lab_id,
+                    searchIds: processingSampleSearchIds({entry_id: childId, data}),
                     material: fields.material,
                     formula: fields.formula,
                     crystalId: fields.crystalId,
@@ -623,6 +639,24 @@ function substrateSampleSize(geometry) {
     return '';
 }
 
+function processingSampleMatchesSearch(sample, search) {
+    const query = String(search || '').trim().toLowerCase();
+    if (!query) return true;
+    const ids = [
+        sample.labId, processingCutShortId(sample),
+        sample.crystalId, sample.chargeId, ...(sample.searchIds || [])
+    ].filter(Boolean).map(id => String(id).toLowerCase());
+    const searchable = [
+        ...ids, sample.material, sample.formula, sample.orientation
+    ].filter(Boolean).join(' ').toLowerCase();
+    if (searchable.includes(query)) return true;
+
+    // IDs are often written with different spaces, hyphens or underscores.
+    const compact = value => value.replace(/[\s_.-]+/g, '');
+    const normalized = compact(query);
+    return Boolean(normalized) && ids.some(id => compact(id).includes(normalized));
+}
+
 function filteredSubstrates() {
     const search = document.getElementById('substrateSearch').value.trim().toLowerCase();
     const sampleType = document.getElementById('sampleTypeFilter').value;
@@ -631,10 +665,8 @@ function filteredSubstrates() {
     const orientation = document.getElementById('orientationFilter').value;
     const status = document.getElementById('statusFilter').value;
     return substrates.filter(function(substrate) {
-        const searchable = [substrate.labId, substrate.material, substrate.formula, substrate.crystalId, substrate.chargeId, substrate.orientation]
-            .filter(Boolean).join(' ').toLowerCase();
         return (!sampleType || substrate.sampleCategory === sampleType) &&
-            (!search || searchable.includes(search)) &&
+            processingSampleMatchesSearch(substrate, search) &&
             (!material || substrate.material === material) &&
             (!sampleSize || substrateSampleSize(substrate.geometry) === sampleSize) &&
             (!orientation || substrate.orientation === orientation) &&
