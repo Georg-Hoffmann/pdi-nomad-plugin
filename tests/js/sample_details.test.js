@@ -235,3 +235,44 @@ test('process history requests only reverse references to the selected lineage',
     assert.deepEqual(rows.map(e=>e.entry_id),['oldClean','exp']);
     for(const q of calls)assert.deepEqual(q.and[1]['entry_references.target_entry_id'].any,['m2_A','m1_A','sub']);
 });
+
+test('XRD pairs linear and log by scan axis and angular and reciprocal maps',()=>{
+    const f=(label,x,y,type='scatter',scale)=>({label,figure:{data:[{type}],layout:{width:800,height:700,xaxis:{title:{text:x}},yaxis:{title:{text:y},type:scale}}}});
+    const a=f('Intensity over omega (linear scale)','$\\omega$','Intensity','scatter','linear');
+    const b=f('Intensity over omega (log scale)','$\\omega$','Intensity','scatter','log');
+    const c=f('Intensity over 2theta (linear scale)','2θ','Intensity','scatter','linear');
+    const d=f('Intensity over 2theta (logarithmic scale)','2θ','Intensity','scatter','log');
+    const e=f('RSM','ω','2θ','heatmap');
+    const g=f('RSM','$q_x$','$q_z$','scatter');
+    const h=f('Other plot','a','b');
+    assert.deepEqual(Details.xrdFigureRows([b,c,g,a,d,e,h]),[[a,b],[c,d],[e,g],[h]]);
+    assert.equal(Details.xrdLayout(a.figure.layout).width,undefined);
+    assert.equal(Details.xrdLayout(a.figure.layout).height,460);
+    assert.equal(a.figure.layout.width,800);
+});
+test('AFM uses a browser image preview without treating FLT as an image',()=>{
+    const base='/nomad-oasis/api/v1', entry={upload_id:'u'};
+    assert.equal(Details.rawImageUrl(base,entry,'AFM/sub image.FLT'),base+'/uploads/u/raw/AFM/sub%20image.FLT?compress=false');
+    for(const file of ['../foo.flt','/foo.flt','a/../b','a/./b']) assert.equal(Details.rawImageUrl(base,entry,file),null);
+    assert.equal(Details.afmPreviewFile({image:'scan.FLT',crop_image:'scan.png'}),'scan.png');
+    assert.equal(Details.afmPreviewFile({image:'scan.FLT'}),null);
+    assert.equal(Details.afmPreviewFile({image:'scan.jpg'}),'scan.jpg');
+});
+test('FLT previews fetch the authorized file and use physical AFM axes without mixing datasets',async()=>{
+    const blob=new Blob(['SPMLab']);
+    const preview={name:'Height',x:[0.5],y:[0.5],z:[[12]],xy_unit:'µm',z_unit:'nm',resolution:[1,1],stride:1};
+    const calls=[];
+    const result=await Details.loadFltPreview('/nomad-oasis/api/v1',{upload_id:'u'},'scan.FLT',async(url,options)=>{
+        calls.push({url,options});
+        return calls.length===1?{ok:true,blob:async()=>blob}:{ok:true,json:async()=>preview};
+    });
+    assert.equal(result,preview);
+    assert.equal(calls[0].url,'/nomad-oasis/api/v1/uploads/u/raw/scan.FLT?compress=false');
+    assert.equal(calls[1].url,'/nomad-oasis/dashboards/pdi-lab/afm-preview');
+    assert.equal(calls[1].options.body,blob);
+    const plot=Details.afmPlot(preview);
+    assert.equal(plot.data[0].z,preview.z);
+    assert.equal(plot.data[0].colorbar.title.text,'Height (nm)');
+    assert.equal(plot.layout.yaxis.scaleanchor,'x');
+    await assert.rejects(Details.loadFltPreview('/nomad-oasis/api/v1',{upload_id:'u'},'scan.FLT',async()=>({ok:false,status:403})),/403/);
+});

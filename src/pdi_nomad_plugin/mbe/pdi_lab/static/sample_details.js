@@ -512,6 +512,83 @@
         const loadingText=node('p','Loading…');panel.append(loadingText);
         renderPanel(method,panel).catch(e=>panel.append(node('p','Could not load '+method+': '+e.message))).finally(()=>loadingText.remove());
     }
+    // Pair only figures from the same measurement, never from adjacent entries.
+    function xrdFigureRows(figures) {
+        const axisText=axis=>typeof axis?.title==='string'?axis.title:axis?.title?.text||'';
+        const clean=value=>String(value||'').toLowerCase().replace(/<[^>]*>/g,'')
+            .replace(/ω/g,'omega').replace(/θ/g,'theta').replace(/\\/g,'')
+            .replace(/[{}_ $]/g,'').replace(/\s+/g,'');
+        const scalePattern=/\(?\b(?:linear|logarithmic|log)\s*(?:scale)?\b\)?/gi;
+        const rows=[], pending=[];
+        for(const f of figures||[]) {
+            if(!Array.isArray(f.figure?.data))continue;
+            const l=f.figure.layout||{}, title=typeof l.title==='string'?l.title:l.title?.text||'';
+            const label=f.label||title, xAxis=clean(axisText(l.xaxis)), axes=xAxis+clean(axisText(l.yaxis));
+            const map=f.figure.data.some(t=>['heatmap','heatmapgl','contour','histogram2d','histogram2dcontour'].includes(t.type));
+            const space=clean(label+' '+title+' '+axes);
+            const angular=/omega/.test(axes)&&/2theta|theta2/.test(axes)||map&&/omega/.test(space)&&/2theta|theta2/.test(space);
+            const reciprocal=/q[xy].*q[yz]|qz.*q[xy]|qy.*qx/.test(axes)||map&&/q[xy].*q[yz]|qz.*q[xy]|qy.*qx/.test(space);
+            let kind='', key='', side=0;
+            if(angular||reciprocal) {
+                kind='rsm';key='map';side=angular?0:1;
+            } else if(!map) {
+                const scale=/\blog(?:arithmic)?\b/i.test(label+' '+title)||l.yaxis?.type==='log' ? 'log':
+                    /\blinear\b/i.test(label+' '+title)||l.yaxis?.type==='linear'?'linear':'';
+                if(scale) {
+                    kind='scan';key=clean(label.replace(scalePattern,''))+'|'+xAxis;
+                    side=scale==='log'?1:0;
+                }
+            }
+            const match=kind&&pending.find(p=>p.kind===kind&&p.key===key&&p.side!==side);
+            if(match) {
+                match.row.splice(side===0?0:1,0,f);
+                pending.splice(pending.indexOf(match),1);
+            } else {
+                const row=[f];rows.push(row);
+                if(kind)pending.push({kind,key,side,row});
+            }
+        }
+        return rows;
+    }
+    function xrdLayout(original={}) {
+        const layout={...original,autosize:true,height:Math.max(330,Math.min(460,original.height||420))};
+        delete layout.width;
+        return layout;
+    }
+    function rawImageUrl(base,entry,file) {
+        if(typeof file!=='string'||!entry.upload_id||file.includes('\\')||
+            file.split('/').some(part=>!part||part==='.'||part==='..'))return null;
+        return base+'/uploads/'+encodeURIComponent(entry.upload_id)+'/raw/'+
+            file.split('/').map(encodeURIComponent).join('/')+'?compress=false';
+    }
+    function afmPreviewFile(result) {
+        const files=[result.image,result.crop_image].filter(file=>typeof file==='string'&&file);
+        return files.find(file=>/\.(?:png|jpe?g|webp|gif|bmp)$/i.test(file))||null;
+    }
+    async function loadFltPreview(base,entry,file,fetcher=root.fetch.bind(root)) {
+        const url=rawImageUrl(base,entry,file);
+        if(!url)throw Error('Invalid FLT reference');
+        const raw=await fetcher(url,{credentials:'same-origin'});
+        if(!raw.ok)throw Error('Raw file HTTP '+raw.status);
+        const blob=await raw.blob();
+        if(blob.size>20*1024*1024)throw Error('FLT exceeds preview size limit');
+        const response=await fetcher(base.replace(/\/api\/v1\/?$/,'')+'/dashboards/pdi-lab/afm-preview',{
+            method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/octet-stream'},body:blob});
+        if(!response.ok) {
+            const error=await response.json().catch(()=>({}));
+            throw Error(error.detail||'Preview HTTP '+response.status);
+        }
+        return response.json();
+    }
+    function afmPlot(preview) {
+        const unit=preview.xy_unit?' ('+preview.xy_unit+')':'';
+        return {
+            data:[{type:'heatmap',x:preview.x,y:preview.y,z:preview.z,colorscale:'Earth',
+                colorbar:{title:{text:preview.name+(preview.z_unit?' ('+preview.z_unit+')':'')}}}],
+            layout:{autosize:true,height:460,margin:{l:65,r:65,t:10,b:50},
+                xaxis:{title:'X'+unit},yaxis:{title:'Y'+unit,scaleanchor:'x',scaleratio:1}}
+        };
+    }
     function mount({life,id,base,host,cache}) {
         const doc=host.ownerDocument, selected=life.byId.get(id), active=new Map(), alive=()=>layout.isConnected&&host.dataset.sample===id;
         host.dataset.sample=id;
@@ -537,14 +614,53 @@
             }).catch(e=>{delete root.pdiPlotlyPromise;throw e;});
             return root.pdiPlotlyPromise;
         }
-        async function showFigures(card,figures) {
-            for(const f of figures||[]) {
-                if(!f.figure||!Array.isArray(f.figure.data)) continue;
-                card.append(node('h4',f.label||'Figure'));
-                const target=node('div',null,'dossier-plot');card.append(target);
-                const plotly=await plotLibrary();
-                if(target.isConnected) await plotly.newPlot(target,f.figure.data,f.figure.layout||{}, {responsive:true,displaylogo:false});
+        async function showFigures(card,figures,method) {
+            const xrd=method==='XRD';
+            const rows=xrd?xrdFigureRows(figures):(figures||[]).filter(f=>Array.isArray(f.figure?.data)).map(f=>[f]);
+            for(const row of rows) {
+                const group=xrd?node('div',null,'dossier-xrd-row'+(row.length===2?' dossier-xrd-pair':'')):card;
+                if(xrd)card.append(group);
+                for(const f of row) {
+                    const cell=xrd?node('div',null,'dossier-xrd-cell'):group;
+                    if(xrd)group.append(cell);
+                    cell.append(node('h4',f.label||'Figure'));
+                    const target=node('div',null,'dossier-plot');cell.append(target);
+                    const plotly=await plotLibrary();
+                    if(target.isConnected) await plotly.newPlot(target,f.figure.data,xrd?xrdLayout(f.figure.layout):f.figure.layout||{}, {responsive:true,displaylogo:false});
+                }
             }
+        }
+        async function showAfmImage(card,e,result) {
+            const file=afmPreviewFile(result);
+            const files=[...new Set([result.image,result.crop_image].filter(Boolean))];
+            for(const original of files) {
+                const url=rawImageUrl(base,e,original);
+                if(!url)continue;
+                const a=node('a','Open image file: '+original+' ↗');a.href=url;a.target='_blank';a.rel='noopener';
+                const line=node('p');line.append(a);card.append(line);
+            }
+            const flt=files.filter(f=>typeof f==='string'&&/\.flt$/i.test(f));
+            for(const raw of flt) {
+                const status=node('p','Loading AFM topography…');card.append(status);
+                try {
+                    const preview=await datasetData('flt:'+e.upload_id+':'+raw,()=>loadFltPreview(base,e,raw));
+                    if(!card.isConnected)return;
+                    status.textContent=preview.name+' · '+preview.resolution.join(' × ')+' pixels · '+(preview.stride>1?'Subsampled preview (step '+preview.stride+')':'Full resolution');
+                    const plot=afmPlot(preview), target=node('div',null,'dossier-plot');
+                    card.append(target);
+                    const plotly=await plotLibrary();
+                    if(target.isConnected)await plotly.newPlot(target,plot.data,plot.layout,{responsive:true,displaylogo:false});
+                }catch(error){status.textContent='Could not display FLT: '+error.message;}
+            }
+            if(!file) {
+                if(!flt.length&&files.length)card.append(node('p','No browser-compatible image linked. Use the original file link.'));
+                return;
+            }
+            const url=rawImageUrl(base,e,file);
+            if(!url){card.append(node('p','Invalid AFM image reference.'));return;}
+            const img=node('img');img.loading='lazy';img.alt='AFM surface image';img.src=url;
+            img.onerror=()=>{img.replaceWith(node('p','Could not display the linked AFM image. Check the original file link.'));};
+            card.append(img);
         }
         async function renderPanel(method,panel) {
             if(method==='Overview') {
@@ -579,11 +695,7 @@
                     card.append(node('h3',nameOf(e)),linkFor(e));
                     if(method==='AFM')for(const r of e.data.results||[]) {
                         const file=r.image||r.crop_image;
-                        if(file&&e.upload_id&& !file.startsWith('/')&&!file.split('/').includes('..')) {
-                            const img=node('img');img.loading='lazy';img.alt='AFM surface image';
-                            img.src=base+'/uploads/'+encodeURIComponent(e.upload_id)+'/raw/'+file.split('/').map(encodeURIComponent).join('/');
-                            card.append(img);
-                        }
+                        if(file)await showAfmImage(card,e,r);
                         const parts=[];if(r.roughness!=null)parts.push('RMS roughness: '+r.roughness+' pm');if(r.scale!=null)parts.push('Scale: '+r.scale+' nm');if(r.surface_features)parts.push(r.surface_features);
                         if(parts.length)card.append(node('p',parts.join(' · ')));
                     }
@@ -592,7 +704,7 @@
                     if(method==='Pyrometry')figures=figures.filter(f=>/temperat/i.test(f.label||''));
                     if(method==='Growth')figures=figures.filter(f=>!/shutter|reflect/i.test(f.label||''));
                     if(method==='Reflectometry'&&item.inline)figures=figures.filter(f=>/reflect|laser/i.test(f.label||''));
-                    await showFigures(card,figures);
+                    await showFigures(card,figures,method);
                     if(!figures.length&&!(method==='AFM'&&(e.data.results||[]).some(r=>r.image||r.crop_image)))card.append(node('p','No ready-to-display figure in this archive. Open the original NOMAD entry for raw/HDF5 or plugin-specific data.'));
                 }catch(e){card.append(node('p','Could not load data: '+e.message));}
             }
@@ -614,5 +726,5 @@
         renderMenu();open('Overview');
         panelData('discover:'+id,()=>discover(base,life,id)).then(data=>{if(!alive())return;catalog=data;loading=false;status.textContent=data.issues.length?data.issues.join(' · '):'Linked data discovered. Select one or more methods.';renderMenu();}).catch(e=>{if(alive()){loading=false;status.textContent=e.message;renderMenu();}});
     }
-    return {growthGroups,layerSummary,loadLayers,renderLayerTable,openDossierPanel,closeDossierPanel,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,history,createCatalog,mount};
+    return {growthGroups,layerSummary,loadLayers,renderLayerTable,openDossierPanel,closeDossierPanel,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,history,createCatalog,xrdFigureRows,xrdLayout,rawImageUrl,afmPreviewFile,loadFltPreview,afmPlot,mount};
 });

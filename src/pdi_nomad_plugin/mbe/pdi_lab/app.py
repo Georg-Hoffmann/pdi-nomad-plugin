@@ -1,10 +1,12 @@
+import asyncio
 import json
 from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from starlette.concurrency import run_in_threadpool
 from nomad.config import config
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -147,3 +149,32 @@ async def sample_plotly_javascript():
         Path(plotly.__file__).resolve().parent / 'package_data' / 'plotly.min.js',
         media_type='application/javascript',
     )
+
+
+# One bounded preview at a time; original measurement files are never modified.
+_afm_preview_slot = asyncio.Semaphore(1)
+
+
+@app.post('/afm-preview')
+async def afm_preview(request: Request):
+    from .afm_preview import MAX_BYTES, flt_preview
+
+    if request.headers.get('content-type') != 'application/octet-stream':
+        raise HTTPException(415, 'Expected FLT bytes')
+    if _afm_preview_slot.locked():
+        raise HTTPException(503, 'AFM preview busy; reopen the panel to retry')
+    async with _afm_preview_slot:
+        payload = bytearray()
+        async for chunk in request.stream():
+            if len(payload) + len(chunk) > MAX_BYTES:
+                raise HTTPException(413, 'FLT exceeds preview size limit')
+            payload.extend(chunk)
+        try:
+            preview = await run_in_threadpool(flt_preview, payload)
+        except ImportError as exc:
+            raise HTTPException(503, 'Gwyddion reader is unavailable') from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(422, 'Gwyddion could not read this FLT') from exc
+    return JSONResponse(preview, headers={'Cache-Control': 'no-store'})
