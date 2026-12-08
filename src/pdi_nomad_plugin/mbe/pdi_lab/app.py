@@ -100,3 +100,20 @@ async def sample_lifecycle_javascript():
         BASE_DIR.parent / 'pdi_lab' / 'static' / 'sample_lifecycle.js',
         media_type='application/javascript',
     )
+
+
+@app.get('/static/sample_details.js')
+async def sample_details_javascript():
+    return FileResponse(
+        STATIC_DIR / 'sample_details.js', media_type='application/javascript'
+    )
+
+
+@app.get('/static/plotly.min.js')
+async def sample_plotly_javascript():
+    import plotly
+
+    return FileResponse(
+        Path(plotly.__file__).resolve().parent / 'package_data' / 'plotly.min.js',
+        media_type='application/javascript',
+    )

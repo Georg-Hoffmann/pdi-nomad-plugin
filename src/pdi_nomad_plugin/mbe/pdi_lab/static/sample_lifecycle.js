@@ -134,7 +134,7 @@
             return entry.data.m_def === STACK && [...ancestry(idOf(entry))].some(id => outputs.has(id))
                 ? 'growth_sample' : entry.data.m_def;
         }
-        return {byId, parents, consumed, outputs, growthDescendants, ancestry, historyApplies, rootFields, available, growthRunsFor, sampleCategory,
+        return {byId, byHolder, parents, consumed, outputs, growthDescendants, ancestry, historyApplies, rootFields, available, growthRunsFor, sampleCategory,
             isStartingStack: id => ![...ancestry(id)].some(x => outputs.has(x))};
     }
     async function query(base, schema, fields = '*', exact = true) {
@@ -207,11 +207,11 @@
             query(base, SUBSTRATE, sampleFields),
             query(base, STACK, {...sampleFields, substrate:'*'}),
             query(base, EXP, fields(['lab_id', 'datetime', 'samples', 'substrate_holder'])),
-            query(base, HOLDER, fields(['positions'])),
+            query(base, HOLDER, fields(['positions', 'lab_id', 'name'])),
             query(base, CUT, fields(['name', 'lab_id', 'datetime', 'parent_sample', 'children_samples', 'number_of_samples']))
         ]);
         const samples = [...subs, ...stacks];
-        return {samples, cuts, ...build(samples, experiments, holders, cuts)};
+        return {samples, cuts, experiments, ...build(samples, experiments, holders, cuts)};
     }
     return {SUBSTRATE, STACK, EXP, HOLDER, CUT, refId, build, load, query, fields, treatmentFields, indexTreatments, treatmentsForSample};
 });
