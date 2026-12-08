@@ -5434,6 +5434,7 @@ async function saveExperimentToNomad() {
         // Update the current state of the physical holder separately.
         await setPhysicalHolderWorkflowStatus('grown');
         experimentState.experimentSaved = true;
+        document.getElementById('startNewExperimentButton').style.display = '';
         const count = result.reduce((n, item) => n + item.extraLayers, 0);
         setExperimentSaveStatus(
             'success',
