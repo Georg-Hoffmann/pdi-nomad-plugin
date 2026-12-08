@@ -351,6 +351,51 @@
             );
         }
 
+        async function ensureGrowthParent(entryId, input, parent) {
+            if (archiveType(parent) !== STACK) return;
+            const sameRef = (link, identity) => {
+                const actual = refIdentity(link);
+                return actual && identity && actual.uploadId === identity.uploadId &&
+                    actual.entryId === identity.entryId;
+            };
+            const checkInherited = stack => {
+                const expected = parent.data.layers || [];
+                const actual = stack.data.layers || [];
+                if (!expected.every((layer, i) => sameRef(actual[i], refIdentity(layer)))) {
+                    throw new Error('Inherited layer references differ; manual review required.');
+                }
+            };
+            const before = await waitForArchive(entryId, STACK);
+            checkInherited(before);
+            if (before.data.parent_sample?.reference) {
+                if (!sameRef(before.data.parent_sample, input))
+                    throw new Error('Existing growth parent differs; manual review required.');
+                return;
+            }
+            const response = await fetcher(apiBase + '/entries/' + encodeURIComponent(entryId) + '/edit', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({changes: [{
+                    path: 'data/parent_sample', action: 'upsert',
+                    new_value: {
+                        name: parent.data.lab_id || parent.data.name,
+                        reference: ref(input.uploadId, input.entryId)
+                    }
+                }]})
+            });
+            if (!response.ok) await responseError(response, 'Growth parent edit failed');
+            for (let attempt = 0; attempt < 25; attempt++) {
+                const after = await waitForArchive(entryId, STACK);
+                if (sameRef(after.data.parent_sample, input)) {
+                    checkInherited(after);
+                    return;
+                }
+                if (after.data.parent_sample?.reference)
+                    throw new Error('Unexpected growth parent; manual review required.');
+                await wait(1000);
+            }
+            throw new Error('Growth parent reference could not be verified');
+        }
+
         async function addExtraLayers(uploadId, experimentEntryId, plans) {
             if (!plans || !plans.length) throw new Error('Layer plan missing');
             const model = typeof window !== 'undefined' ? window.NomadMbeDrafts : require('./mbe_drafts.js');
@@ -404,6 +449,8 @@
                     );
                 }
 
+                await ensureGrowthParent(found.identity.entryId, input, substrate);
+
                 const firstRef=refIdentity(mandatory);
                 const first=model.filmData(
                     {
@@ -439,7 +486,7 @@
             }
             return results;
         }
-        return {getArchive, writeNewArchive, createFilled, createExperiment, addExtraLayers, editStack};
+        return {getArchive, writeNewArchive, createFilled, createExperiment, addExtraLayers, editStack, ensureGrowthParent};
     }
     return {createClient, ref, refIdentity};
 });

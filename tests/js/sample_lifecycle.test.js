@@ -198,3 +198,42 @@ test('Charge dropdown contains only unique extended IDs, respects filters and pr
     assert.equal(context.selectIncomingSubstrate('g2'), true);
     assert.equal(select.value, '');
 });
+
+test('Dashboard writes growth parent to new stack only and verifies inherited layers', async () => {
+    const {createClient, ref: archiveRef} = require(
+        '../../src/pdi_nomad_plugin/mbe/new_mbe_experiment/static/mbe_nomad_write.js');
+    const layer = {name:'old_layer', reference:archiveRef('old_upload','layer')};
+    const parent = {data:{m_def:STACK, lab_id:'m8001_A', layers:[layer]}};
+    const output = {data:{m_def:STACK, lab_id:'m8002_A', layers:[
+        {...layer}, {name:'new_layer', reference:archiveRef('u','new_layer')}
+    ]}};
+    const originalParent = JSON.stringify(parent);
+    const writes = [];
+    const client = createClient({
+        apiBase:'https://example.test/api/v1',
+        wait:async () => {},
+        fetch:async (url, options) => {
+            if (options?.method === 'POST') {
+                assert.ok(url.endsWith('/entries/output/edit'));
+                const {changes} = JSON.parse(options.body);
+                writes.push(...changes);
+                output.data.parent_sample = changes[0].new_value;
+                return {ok:true};
+            }
+            assert.ok(url.endsWith('/entries/output/archive'));
+            return {ok:true, json:async () => ({data:{archive:structuredClone(output)}})};
+        }
+    });
+    const input = {uploadId:'old_upload', entryId:'old_stack'};
+    await client.ensureGrowthParent('output', input, parent);
+    await client.ensureGrowthParent('output', input, parent);
+    assert.deepEqual(writes, [{path:'data/parent_sample', action:'upsert',
+        new_value:{name:'m8001_A', reference:archiveRef('old_upload','old_stack')}}]);
+    assert.equal(JSON.stringify(parent), originalParent);
+    await assert.rejects(client.ensureGrowthParent('output', {...input, entryId:'other'}, parent),
+        /Existing growth parent differs/);
+    output.data.layers.shift();
+    await assert.rejects(client.ensureGrowthParent('output', input, parent), /Inherited layer references differ/);
+    await client.ensureGrowthParent('output', input, {data:{m_def:SUBSTRATE}});
+    assert.equal(writes.length, 1);
+});
