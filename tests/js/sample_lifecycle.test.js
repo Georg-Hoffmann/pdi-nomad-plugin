@@ -87,3 +87,51 @@ test('pagination follows next cursor and rejects incomplete response', async () 
         await assert.rejects(query('/api/v1',STACK),/Missing sample provenance/);
     } finally {global.fetch=old;}
 });
+test('direct parent link and legacy growth provenance agree without double counting', () => {
+    const samples = [
+        sample('first', STACK, {lab_id:'G1_A', geometry:geom}),
+        sample('second', STACK, {lab_id:'G2_B', parent_sample:ref('first')})
+    ];
+    const experiments = [
+        {data:{lab_id:'G1',samples:[ref('first')]}},
+        {data:{lab_id:'G2',substrate_holder:ref('h'),samples:[ref('second')]}}
+    ];
+    const holders = [
+        {entry_id:'h',data:{positions:[{name:'B',substrate:ref('first')}]}}
+    ];
+    const lifecycle = build(samples, experiments, holders, []);
+    assert.deepEqual([...lifecycle.parents.get('second')], ['first']);
+    assert.deepEqual(lifecycle.growthRunsFor('second'), ['G2','G1']);
+    assert.equal(lifecycle.available(samples[0]), false);
+    assert.equal(lifecycle.available(samples[1]), true);
+    assert.deepEqual(lifecycle.rootFields(samples[1]).geometry, geom);
+    // The explicit parent also works if the old holder is not loaded.
+    const partial = build(samples, experiments, [], []);
+    assert.deepEqual(partial.growthRunsFor('second'), ['G2','G1']);
+    assert.equal(partial.available(samples[0]), false);
+});
+test('Sample Database navigation loads the actual dashboard route', () => {
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const frame = {
+        dataset:{app:'sample_database'},
+        classList:{toggle() {}},
+        addEventListener() {},
+        src:'about:blank'
+    };
+    const location = new URL('https://example.test/nomad-oasis/dashboards/pdi-lab/#sample_database');
+    const window = {location, addEventListener() {}};
+    window.self = window.top = window.parent = window;
+    const element = {addEventListener() {}, classList:{add() {},remove() {}}, style:{setProperty() {}}};
+    const document = {
+        querySelectorAll(selector) { return selector === '.app-frame' ? [frame] : []; },
+        getElementById() { return element; },
+        documentElement:element,
+        addEventListener() {}
+    };
+    const script = fs.readFileSync(
+        require('node:path').join(__dirname,
+            '../../src/pdi_nomad_plugin/mbe/pdi_lab/static/app.js'), 'utf8');
+    vm.runInNewContext(script,{window,document,URL});
+    assert.equal(frame.src, 'https://example.test/nomad-oasis/dashboards/pdi-lab/samples?pdi_lab=1');
+});

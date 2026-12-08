@@ -44,7 +44,7 @@ const apps = {
         step: '05',
         accent: '#8150A1',
         accentSoft: '#E2CEEC',
-        url: 'about:blank'
+        url: base + '/dashboards/pdi-lab/samples'
     },
     library: {
         title: 'Lab Library',

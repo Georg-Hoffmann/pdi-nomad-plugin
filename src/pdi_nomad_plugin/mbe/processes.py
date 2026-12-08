@@ -45,6 +45,7 @@ from nomad.units import ureg
 from nomad_material_processing.general import (
     SubstrateReference,
     ThinFilmReference,
+    ThinFilmStackReference,
     TimeSeries,
 )
 from nomad_material_processing.vapor_deposition.cvd.general import (
@@ -1684,11 +1685,20 @@ class ExperimentMbePDI(Experiment, EntryData):
                             name=curr_pos_substrate.substrate.reference.lab_id,
                             reference=curr_pos_substrate.substrate.reference,
                         )
-                        # get the layers from the thin film stack placed in the holder
-                        layers = []
-                        for thin_film_layer in curr_pos_substrate.layers:
-                            layers.append(thin_film_layer)
-                        new_thin_film_stack.layers = layers
+                        # Preserve the immediate predecessor as a separate entry.
+                        new_thin_film_stack.parent_sample = ThinFilmStackReference(
+                            name=curr_pos_substrate.lab_id,
+                            reference=curr_pos_substrate,
+                        )
+                        # Copy reference sections, not the old films themselves.
+                        # Reusing the section objects would reparent them.
+                        new_thin_film_stack.layers = [
+                            ThinFilmReference(
+                                name=layer.name,
+                                reference=layer.reference,
+                            )
+                            for layer in curr_pos_substrate.layers
+                        ]
                     else:
                         logger.warning(
                             f'Unexpected substrate reference type for position '
