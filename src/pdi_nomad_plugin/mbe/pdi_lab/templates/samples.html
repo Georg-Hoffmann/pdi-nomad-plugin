@@ -20,10 +20,10 @@ th{background:#f4eef9;white-space:nowrap}a{color:#653c8a}#status{min-height:1.5e
 <div class="bar"><input id="search" type="search" placeholder="Search Sample ID or Growth Run ID"><button id="refresh" type="button">Refresh NOMAD</button></div>
 <p id="status" role="status">Loading NOMAD samples…</p>
 <h2>Growth-related Thin Film Stacks · <span id="grownCount">—</span></h2>
-<div class="tablewrap"><table><thead><tr><th>Sample ID</th><th>Growth Run ID(s)</th><th>Growth relation</th><th>Lifecycle</th></tr></thead><tbody id="grown"></tbody></table></div>
+<div class="tablewrap"><table><thead><tr><th>Sample ID</th><th>Growth Run ID(s)</th><th>Growth origin</th><th>Sample state</th></tr></thead><tbody id="grown"></tbody></table></div>
 <h2>General Thin Film Stacks · <span id="generalCount">—</span></h2>
 <p>Stacks without a linked MBE growth output in their provenance.</p>
-<div class="tablewrap"><table><thead><tr><th>Sample ID</th><th>Growth Run ID(s)</th><th>Growth relation</th><th>Lifecycle</th></tr></thead><tbody id="general"></tbody></table></div>
+<div class="tablewrap"><table><thead><tr><th>Sample ID</th><th>Growth Run ID(s)</th><th>Growth origin</th><th>Sample state</th></tr></thead><tbody id="general"></tbody></table></div>
 <script src="static/sample_lifecycle.js"></script>
 <script>
 'use strict';
@@ -70,7 +70,7 @@ async function load() {
                     runs: lifecycle.growthRunsFor(id),
                     group: starting ? 'general' : 'grown',
                     relation: starting ? 'No linked run' : lifecycle.outputs.has(id) ? 'Direct growth output' : 'Growth ancestor',
-                    state: lifecycle.consumed.has(id) ? 'Superseded' : 'Current lineage leaf'
+                    state: lifecycle.consumed.has(id) ? 'Historical state' : 'Current sample'
                 };
             }).sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric:true}));
         render();
