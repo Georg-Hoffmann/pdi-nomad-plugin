@@ -111,3 +111,24 @@ test('sample catalog uses two persistent dropdowns instead of the general stack 
     const inline=html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
     assert.doesNotThrow(()=>new (require('node:vm').Script)(inline));
 });
+
+test('layer table renders four shared headings and one linked row per layer',()=>{
+    const node=(tag,text,cls)=>({
+        tag,textContent:text,cls,children:[],
+        append(...items){this.children.push(...items);}
+    });
+    const layers=[
+        {name:'m8001_A_lyr_1',material:'SnO2',thickness:'20 nm',nominal:'',entry:{entry_id:'a',upload_id:'u'}},
+        {name:'m8001_A_lyr_2',material:'BaSnO3',thickness:'50 nm',nominal:'La · 1E19 cm^-3'},
+        {name:'missing',missing:true}
+    ];
+    const wrapper=Details.renderLayerTable(layers,node,()=>node('a','Open NOMAD entry'));
+    const [head,body]=wrapper.children[0].children;
+    assert.deepEqual(head.children[0].children.map(x=>x.textContent),
+        ['Layer ID','Material','Nominal thickness','Nominal doping']);
+    assert.equal(body.children.length,3);
+    assert.equal(body.children[0].children[0].children[0].textContent,'m8001_A_lyr_1');
+    assert.equal(body.children[0].children[3].textContent,'Not specified');
+    assert.equal(body.children[1].children[3].textContent,'La · 1E19 cm^-3');
+    assert.equal(body.children[2].children[1].colSpan,3);
+});

@@ -295,6 +295,39 @@
         }
         return output.sort((a,b)=>dateOf(a.data).localeCompare(dateOf(b.data)));
     }
+    function renderLayerTable(layers,node,linkFor) {
+        const wrapper=node('div',null,'layer-table-wrap');
+        const table=node('table',null,'layer-table');
+        const head=node('thead'), headings=node('tr'), body=node('tbody');
+        for(const label of ['Layer ID','Material','Nominal thickness','Nominal doping']) {
+            const th=node('th',label);
+            th.scope='col';
+            headings.append(th);
+        }
+        head.append(headings);
+        for(const layer of layers) {
+            const row=node('tr'), name=node('td');
+            if(layer.entry?.upload_id && layer.entry?.entry_id) {
+                const link=linkFor(layer.entry);
+                link.textContent=layer.name;
+                name.append(link);
+            } else name.textContent=layer.name;
+            row.append(name);
+            if(layer.missing) {
+                const unavailable=node('td','Layer archive unavailable');
+                unavailable.colSpan=3;
+                row.append(unavailable);
+            } else {
+                const doping=node('td',layer.nominal || 'Not specified');
+                if(layer.stored) doping.append(node('div','Stored: '+layer.stored,'layer-stored'));
+                row.append(node('td',layer.material),node('td',layer.thickness),doping);
+            }
+            body.append(row);
+        }
+        table.append(head,body);
+        wrapper.append(table);
+        return wrapper;
+    }
     function mount({life,id,base,host}) {
         const doc=host.ownerDocument, selected=life.byId.get(id), active=new Map(), alive=()=>host.isConnected&&host.dataset.sample===id;
         host.dataset.sample=id;
@@ -337,27 +370,8 @@
             }
             if(method==='Layer structure') {
                 const layers=await loadLayers(base,id);
-                for(const [index,layer] of layers.entries()) {
-                    const row=node('div',null,'dossier-layer');
-                    row.append(node('strong',(index+1)+'. '+layer.name));
-                    if(layer.missing) row.append(node('p','Layer archive unavailable.'));
-                    else {
-                        const fields=node('div',null,'layer-fields');
-                        for(const [label,value] of [
-                            ['Material',layer.material],
-                            ['Nominal thickness',layer.thickness],
-                            ['Nominal doping',layer.nominal || (layer.stored?'Not specified (see stored dopants)':'Not specified')],
-                            ...(layer.stored?[['Stored dopants',layer.stored]]:[])
-                        ]) {
-                            const field=node('div');
-                            field.append(node('span',label,'layer-label'),node('div',value));
-                            fields.append(field);
-                        }
-                        row.append(fields,linkFor(layer.entry));
-                    }
-                    panel.append(row);
-                }
-                if(!layers.length) panel.append(node('p','No layer references available.'));
+                if(layers.length) panel.append(renderLayerTable(layers,node,linkFor));
+                else panel.append(node('p','No layer references available.'));
                 return;
             }
             if(method==='Process history') {
@@ -419,5 +433,5 @@
         renderMenu();open('Overview');
         discover(base,life,id).then(data=>{if(!alive())return;catalog=data;loading=false;status.textContent=data.issues.length?data.issues.join(' · '):'Linked data discovered. Select one or more methods.';renderMenu();}).catch(e=>{if(alive()){loading=false;status.textContent=e.message;renderMenu();}});
     }
-    return {growthGroups,layerSummary,loadLayers,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,mount};
+    return {growthGroups,layerSummary,loadLayers,renderLayerTable,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,mount};
 });
