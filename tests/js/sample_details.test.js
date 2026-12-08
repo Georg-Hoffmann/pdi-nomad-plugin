@@ -59,3 +59,55 @@ test('laser reflectance is centre A, never the individual measurement of an off-
     assert.equal(Details.reflectometryLink(a,{}),null);
     assert.equal(Details.reflectometryLink(b,ref('lr')).id,'lr');
 });
+test('run dropdown groups direct outputs once and cut descendants by nearest growth, excludes general stacks',()=>{
+    const exp1=entry('exp1',Life.EXP,{lab_id:'m1',samples:[ref('m1_A')]});
+    const cut=entry('m2_A_cut',Life.STACK,{parent_sample:ref('m2_A')});
+    const general=entry('general',Life.STACK);
+    const samples=[sibling,substrate,first,current,cut,general];
+    const experiments=[exp,exp1];
+    const l={...Life.build(samples,experiments,[],[]),samples,experiments};
+    assert.deepEqual(Details.growthGroups(l,Life.STACK),[
+        {run:'m1',samples:[{id:'m1_A',name:'m1_A'}]},
+        {run:'m2',samples:[{id:'m2_A',name:'m2_A'},{id:'m2_A_cut',name:'m2_A_cut'},{id:'m2_B',name:'m2_B'}]}
+    ]);
+});
+test('layer details decode actual dashboard film archive fields and preserve nominal doping units',()=>{
+    const film=entry('film','pdi_nomad_plugin.mbe.materials.ThinFilmMbe',{
+        geometry:{height:20e-9},components:[{pure_substance:{molecular_formula:'BaSnO3'}}],
+        description:'Nominal dopant: La\nNominal doping value: 1e19 cm^-3\nGrowth notes: test',
+        dopants:[{element:'La',doping_level:1e25,atomic_fraction:0.01,mass_fraction:0.02}]
+    });
+    const data=Details.layerSummary(ref('film'),film);
+    assert.equal(data.material,'BaSnO3');
+    assert.equal(data.thickness,'20 nm');
+    assert.equal(data.nominal,'La · 1e19 cm^-3');
+    assert.equal(data.stored,'La · 1e+19 cm⁻³ · 1 at.% · 2 wt.%');
+    const missing=Details.layerSummary(ref('film'),entry('film','Film'));
+    assert.equal(missing.thickness,'Not specified');
+    assert.equal(missing.nominal,'');
+    assert.equal(Details.layerSummary(ref('unavailable')).missing,true);
+});
+test('layers are loaded in a compact batch on demand and remain in stack order',async()=>{
+    const calls=[];
+    const get=async(base,ids,fields)=>{
+        calls.push({ids,fields});
+        if(ids[0]==='stack') return [entry('stack',Life.STACK,{layers:[ref('old'),ref('new'),ref('missing')]})];
+        return [entry('new','Film',{geometry:{height:2e-9}}),entry('old','Film',{geometry:{height:10e-9}})];
+    };
+    const rows=await Details.loadLayers('/api','stack',get);
+    assert.deepEqual(rows.map(r=>r.name),['old','new','missing']);
+    assert.deepEqual(rows.map(r=>r.thickness),['10 nm','2 nm',undefined]);
+    assert.equal(rows[2].missing,true);
+    assert.equal(calls.length,2);
+    assert.deepEqual(calls[1].ids,['old','new','missing']);
+    assert.deepEqual(calls[1].fields.geometry,{height:'*'});
+});
+test('sample catalog uses two persistent dropdowns instead of the general stack table',()=>{
+    const html=require('node:fs').readFileSync(require('node:path').join(__dirname,
+        '../../src/pdi_nomad_plugin/mbe/pdi_lab/templates/samples.html'),'utf8');
+    assert.match(html,/<select id="runSelect"/);
+    assert.match(html,/<select id="sampleSelect"/);
+    assert.doesNotMatch(html,/General Thin Film Stacks|<table|catalog'\).hidden/);
+    const inline=html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
+    assert.doesNotThrow(()=>new (require('node:vm').Script)(inline));
+});

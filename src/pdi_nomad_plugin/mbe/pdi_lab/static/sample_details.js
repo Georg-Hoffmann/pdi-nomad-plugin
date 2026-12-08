@@ -16,6 +16,88 @@
         typeof r === 'string' ? r.match(/\/archive\/([^/#?]+)/)?.[1] || null : null;
     const nameOf = e => e?.data?.lab_id || e?.data?.name || e?.entry_name || e?.entry_id || 'Unknown';
     const dateOf = d => d.datetime || d.starting_time || d.start_time || d.ending_time || '';
+    // Group under the run that produced the sample, not all ancestral runs.
+    function growthGroups(life, stackType) {
+        const direct = new Map(), groups = new Map();
+        for (const exp of life.experiments || []) {
+            const run = exp.data.lab_id;
+            if (!run) continue;
+            for (const output of exp.data.samples || []) {
+                const id = refId(output);
+                if (!id) continue;
+                if (!direct.has(id)) direct.set(id,new Set());
+                direct.get(id).add(run);
+            }
+        }
+        const compare = (a,b) => a.localeCompare(b,undefined,{numeric:true});
+        for (const entry of life.samples || []) {
+            if (entry.data.m_def !== stackType) continue;
+            const id = entry.entry_id;
+            const runs = new Set(), seen = new Set(), pending = [id];
+            while (pending.length) {
+                const next = pending.pop();
+                if (seen.has(next)) continue;
+                seen.add(next);
+                if (direct.has(next)) {
+                    for (const run of direct.get(next)) runs.add(run);
+                } else pending.push(...(life.parents.get(next) || []));
+            }
+            for (const run of runs) {
+                if (!groups.has(run)) groups.set(run,[]);
+                groups.get(run).push({id,name:nameOf(entry)});
+            }
+        }
+        return [...groups].sort(([a],[b])=>compare(a,b)).map(([run,samples])=>({
+            run,samples:samples.sort((a,b)=>compare(a.name,b.name))
+        }));
+    }
+    const formatNumber = n => {
+        const rounded = Number(n.toPrecision(8));
+        return Math.abs(rounded)>=1e6 || (rounded!==0 && Math.abs(rounded)<1e-3)
+            ? rounded.toExponential() : String(rounded);
+    };
+    const finite = n => typeof n === 'number' && Number.isFinite(n);
+    function layerSummary(link, entry) {
+        const name = entry ? nameOf(entry) : link.name || link.lab_id || refId(link) || 'Layer';
+        if (!entry || !entry.data?.m_def) return {name,missing:true};
+        const d = entry.data;
+        const material = [...new Set((d.components || []).map(c=>
+            c.pure_substance?.molecular_formula || c.pure_substance?.name || c.name).filter(Boolean))].join(' + ');
+        const height = d.geometry?.height;
+        const thickness = finite(height) && height >= 0 ? formatNumber(height*1e9)+' nm' : 'Not specified';
+        // The dashboard stores nominal doping as labelled description lines.
+        // Legacy/manual entries can also use the original Dopant subsection.
+        const description = String(d.description || '');
+        const nominalElement = description.match(/^Nominal dopant:[ \t]*(.+)$/mi)?.[1]?.trim();
+        const nominalValue = description.match(/^Nominal doping value:[ \t]*(.+)$/mi)?.[1]?.trim();
+        const nominal = [nominalElement,nominalValue].filter(Boolean).join(' · ');
+        const stored = (d.dopants || []).map(dopant=>{
+            const values = [];
+            if (finite(dopant.doping_level)) values.push(formatNumber(dopant.doping_level/1e6)+' cm⁻³');
+            if (finite(dopant.atomic_fraction)) values.push(formatNumber(dopant.atomic_fraction*100)+' at.%');
+            if (finite(dopant.mass_fraction)) values.push(formatNumber(dopant.mass_fraction*100)+' wt.%');
+            return [dopant.element,...values].filter(Boolean).join(' · ');
+        }).filter(Boolean).join('; ');
+        return {name,material:material || 'Not specified',thickness,nominal,stored,missing:false};
+    }
+    async function loadLayers(base,id,getArchives=archives) {
+        const [stack] = await getArchives(base,[id],{m_def:'*',layers:'*'});
+        if (!stack) throw Error('Stack not accessible');
+        const layers = stack.data.layers || [];
+        const ids = [...new Set(layers.map(refId).filter(Boolean))];
+        const entries = new Map();
+        for(let i=0;i<ids.length;i+=100) {
+            for(const e of await getArchives(base,ids.slice(i,i+100),{
+                m_def:'*',name:'*',lab_id:'*',geometry:{height:'*'},
+                components:{name:'*',pure_substance:{name:'*',molecular_formula:'*'}},
+                description:'*',dopants:'*'
+            })) entries.set(e.entry_id,e);
+        }
+        return layers.map(link=>{
+            const entry = entries.get(refId(link));
+            return {...layerSummary(link,entry),entry};
+        });
+    }
     function lineage(life, id) {
         const physical = [...life.ancestry(id)];
         const all = new Set(physical);
@@ -254,10 +336,28 @@
                 }return;
             }
             if(method==='Layer structure') {
-                const [e]=await archives(base,[id],{m_def:'*',layers:'*',substrate:'*'});
-                if(!e)throw Error('Stack not accessible');
-                for(const layer of e.data.layers||[]) panel.append(node('div',layer.name||layer.lab_id||refId(layer)||'Layer','dossier-layer'));
-                if(!(e.data.layers||[]).length)panel.append(node('p','No layer references available.'));
+                const layers=await loadLayers(base,id);
+                for(const [index,layer] of layers.entries()) {
+                    const row=node('div',null,'dossier-layer');
+                    row.append(node('strong',(index+1)+'. '+layer.name));
+                    if(layer.missing) row.append(node('p','Layer archive unavailable.'));
+                    else {
+                        const fields=node('div',null,'layer-fields');
+                        for(const [label,value] of [
+                            ['Material',layer.material],
+                            ['Nominal thickness',layer.thickness],
+                            ['Nominal doping',layer.nominal || (layer.stored?'Not specified (see stored dopants)':'Not specified')],
+                            ...(layer.stored?[['Stored dopants',layer.stored]]:[])
+                        ]) {
+                            const field=node('div');
+                            field.append(node('span',label,'layer-label'),node('div',value));
+                            fields.append(field);
+                        }
+                        row.append(fields,linkFor(layer.entry));
+                    }
+                    panel.append(row);
+                }
+                if(!layers.length) panel.append(node('p','No layer references available.'));
                 return;
             }
             if(method==='Process history') {
@@ -319,5 +419,5 @@
         renderMenu();open('Overview');
         discover(base,life,id).then(data=>{if(!alive())return;catalog=data;loading=false;status.textContent=data.issues.length?data.issues.join(' · '):'Linked data discovered. Select one or more methods.';renderMenu();}).catch(e=>{if(alive()){loading=false;status.textContent=e.message;renderMenu();}});
     }
-    return {positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,mount};
+    return {growthGroups,layerSummary,loadLayers,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,mount};
 });
