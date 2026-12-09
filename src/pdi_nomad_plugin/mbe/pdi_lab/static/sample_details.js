@@ -679,6 +679,148 @@
             layout
         };
     }
+
+    const Hall = (() => {
+        const q = 1.602176634e-19;
+        const mean = a => a.reduce((s,v)=>s+v,0)/a.length;
+
+        function vdp(a,b,ua,ub,cov=0) {
+            if(!Number.isFinite(a)||!Number.isFinite(b)||a<=0||b<=0)
+                return null;
+
+            let lo=0, hi=Math.PI*Math.max(a,b)/Math.log(2);
+
+            for(let i=0;i<100;i++){
+                const m=(lo+hi)/2;
+                if(Math.exp(-Math.PI*a/m)+Math.exp(-Math.PI*b/m)>1)
+                    hi=m;
+                else lo=m;
+            }
+
+            const rs=(lo+hi)/2;
+            const f=rs*Math.log(2)/(Math.PI*(a+b)/2);
+            const x=Math.exp(-Math.PI*a/rs);
+            const y=Math.exp(-Math.PI*b/rs);
+            const d=a*x+b*y;
+            const da=rs*x/d, db=rs*y/d;
+
+            const variance=da*da*ua*ua+db*db*ub*ub+2*da*db*cov;
+
+            return {
+                a,b,rs,f,
+                g:Math.PI*f/Math.log(2),
+                da,db,
+                u:Number.isFinite(variance)&&variance>=0
+                    ?Math.sqrt(variance):null
+            };
+        }
+
+        function tcrit(df,confidence=.95){
+            if(df<1)return NaN;
+
+            function integral(end){
+                const n=1024,h=end/n;
+                let s=0;
+                for(let i=0;i<=n;i++){
+                    const w=i===0||i===n?1:i%2?4:2;
+                    s+=w*Math.pow(Math.cos(i*h),df-1);
+                }
+                return s*h/3;
+            }
+
+            const norm=integral(Math.PI/2);
+            let lo=0,hi=Math.PI/2;
+
+            for(let i=0;i<45;i++){
+                const m=(lo+hi)/2;
+                if(integral(m)/norm<confidence)lo=m;
+                else hi=m;
+            }
+
+            return Math.sqrt(df)*Math.tan((lo+hi)/2);
+        }
+
+        function fit(points,weighted=false,confidence=.95){
+            const n=points.length,df=n-2;
+
+            if(n<2||points.some(p=>
+                !Number.isFinite(p.b)||
+                !Number.isFinite(p.y)||
+                (weighted&&!(p.u>0&&Number.isFinite(p.u)))
+            ))return null;
+
+            const w=points.map(p=>weighted?1/p.u**2:1);
+            const sw=w.reduce((a,b)=>a+b,0);
+            const mx=points.reduce((s,p,i)=>s+w[i]*p.b,0)/sw;
+            const my=points.reduce((s,p,i)=>s+w[i]*p.y,0)/sw;
+
+            const xx=points.reduce(
+                (s,p,i)=>s+w[i]*(p.b-mx)**2,0
+            );
+
+            if(!(xx>0))return null;
+
+            const slope=points.reduce(
+                (s,p,i)=>s+w[i]*(p.b-mx)*(p.y-my),0
+            )/xx;
+
+            const intercept=my-slope*mx;
+            const residuals=points.map(p=>p.y-intercept-slope*p.b);
+
+            const rss=residuals.reduce((s,r,i)=>s+w[i]*r*r,0);
+            const tss=points.reduce((s,p,i)=>s+w[i]*(p.y-my)**2,0);
+
+            const variance=weighted?1:df>0?rss/df:NaN;
+            const se=Math.sqrt(variance/xx);
+            const ie=Math.sqrt(variance*(1/sw+mx*mx/xx));
+            const cov=-variance*mx/xx;
+
+            const critical=weighted
+                ?({0.9:1.644853627,0.95:1.959963985,0.99:2.575829304}[confidence])
+                :tcrit(df,confidence);
+
+            const r2=tss>0?1-rss/tss:null;
+
+            return {
+                n,df,slope,intercept,se,ie,cov,critical,
+                ci:[slope-critical*se,slope+critical*se],
+                interceptCI:[intercept-critical*ie,intercept+critical*ie],
+                r2,
+                adjustedR2:r2!==null&&df>0
+                    ?1-(1-r2)*(n-1)/df:null,
+                rmse:Math.sqrt(mean(residuals.map(r=>r*r))),
+                chi2:weighted?rss:null,
+                reduced:weighted&&df>0?rss/df:null,
+                residuals
+            };
+        }
+
+        function transport(f,sheet){
+            if(!f||!Number.isFinite(f.slope)||f.slope===0)
+                return null;
+
+            const n=1/(q*Math.abs(f.slope))/1e4;
+            const mu=sheet?Math.abs(f.slope)/sheet.rs*1e4:null;
+
+            const ci=f.ci.every(Number.isFinite)?[
+                1/(q*Math.max(...f.ci.map(Math.abs)))/1e4,
+                f.ci[0]*f.ci[1]<=0
+                    ?Infinity
+                    :1/(q*Math.min(...f.ci.map(Math.abs)))/1e4
+            ]:null;
+
+            return {
+                n,mu,ci,
+                un:n*f.se/Math.abs(f.slope),
+                umu:sheet&&sheet.u!=null
+                    ?mu*Math.hypot(f.se/f.slope,sheet.u/sheet.rs)
+                    :null
+            };
+        }
+
+        return {vdp,tcrit,fit,transport};
+    })();
+
     function mount({life,id,base,host,cache}) {
         const doc=host.ownerDocument, selected=life.byId.get(id), active=new Map(), alive=()=>layout.isConnected&&host.dataset.sample===id;
         host.dataset.sample=id;
@@ -818,5 +960,5 @@
         renderMenu();open('Overview');
         panelData('discover:'+id,()=>discover(base,life,id)).then(data=>{if(!alive())return;catalog=data;loading=false;status.textContent=data.issues.length?data.issues.join(' · '):'Linked data discovered. Select one or more methods.';renderMenu();}).catch(e=>{if(alive()){loading=false;status.textContent=e.message;renderMenu();}});
     }
-    return {growthGroups,layerSummary,loadLayers,renderLayerTable,openDossierPanel,closeDossierPanel,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,history,createCatalog,xrdFigureRows,xrdLayout,rsmKind,compactMapLayout,compactMapTraces,rawImageUrl,afmPreviewFile,loadFltPreview,afmPlot,mount};
+    return {Hall,growthGroups,layerSummary,loadLayers,renderLayerTable,openDossierPanel,closeDossierPanel,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,history,createCatalog,xrdFigureRows,xrdLayout,rsmKind,compactMapLayout,compactMapTraces,rawImageUrl,afmPreviewFile,loadFltPreview,afmPlot,mount};
 });
