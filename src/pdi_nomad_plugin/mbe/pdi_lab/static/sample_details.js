@@ -5,7 +5,7 @@
     if (root) root.PdiSampleDetails = api;
 })(typeof window !== 'undefined' ? window : null, function(root) {
     'use strict';
-    const METHODS = ['Overview','Layer structure','Process history','Growth','Shutters','RHEED','Reflectometry','Pyrometry','AFM','XRD','Hall','XPS','Light microscopy'];
+    const METHODS = ['Overview','Layer structure','Process history','Growth','RHEED','Reflectometry','AFM','XRD','Hall','XPS','Light microscopy'];
     const labels = {sample_cut:'Cutting',cleaning:'Cleaning',annealing:'Annealing',backside_coating:'Back coating'};
     const processTypes = {
         cleaning:'nomad_material_processing.general.Cleaning',
@@ -4446,6 +4446,184 @@
         await activate(first?first[0]:'vdp');
     }
 
+    async function epicRawFigures(base,e,method){
+        const path=e.data.data_file;
+        if(!path||!rawImageUrl(base,e,path))return [];
+        const dir=path.slice(0,path.lastIndexOf('/')+1);
+
+        async function read(file){
+            const url=rawImageUrl(base,e,dir+file);
+            if(!url)throw Error('Invalid raw file path');
+            const r=await root.fetch(url,{credentials:'same-origin'});
+            if(!r.ok)throw Error(file+': HTTP '+r.status);
+            const t=await r.text();
+            if(t.length>20000000)throw Error('File too large');
+            return t;
+        }
+
+        function parse(text){
+            const x=[],y=[];
+            for(const line of text.split(/\r?\n/)){
+                const m=line.match(
+                    /^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?),\s*([^,]+)/
+                );
+                if(!m||!m[5].trim())continue;
+                const value=Number(m[5]);
+                if(!Number.isFinite(value))continue;
+                x.push(m[3]+'-'+m[2]+'-'+m[1]+' '+m[4]);
+                y.push(value);
+            }
+            return {x,y};
+        }
+
+        function figure(label,traces,unit){
+            return {
+                label,
+                figure:{
+                    data:traces,
+                    layout:{
+                        xaxis:{title:'Timestamp',type:'date'},
+                        yaxis:{title:unit,automargin:true},
+                        hovermode:'closest',
+                        showlegend:true
+                    }
+                }
+            };
+        }
+
+        if(method==='Reflectometry'){
+            const d=parse(await read('LR.txt'));
+            if(!d.x.length)throw Error('No valid LR data');
+            let label='Laser reflectometry';
+            try{
+                const meta=await read('LR_meta.txt');
+                const settings=[...new Set(meta.split(/\r?\n/)
+                    .filter(l=>/^\d{2}\/\d{2}\/\d{4}/.test(l))
+                    .map(l=>l.split(',').slice(1,3).join(',')))];
+                if(settings.length===1){
+                    const [w,a]=settings[0].split(',');
+                    if(w&&a)label+=' · '+w+' nm · '+a+'°';
+                }else if(settings.length>1){
+                    label+=' · changing laser settings';
+                }
+            }catch(_){}
+            return [figure(label,[{
+                ...d,type:'scattergl',mode:'lines',name:'LR'
+            }],'LR intensity (instrument units)')];
+        }
+
+        const url=base.replace(/\/$/,'')+'/uploads/'+
+            encodeURIComponent(e.upload_id)+'/rawdir/'+
+            dir.replace(/\/$/,'').split('/').map(encodeURIComponent).join('/');
+
+        const names=new Set();
+        let cursor=null;
+        for(let i=0;i<20;i++){
+            const q=new URLSearchParams({page_size:'100'});
+            if(cursor)q.set('page_after_value',cursor);
+            const r=await root.fetch(url+'?'+q,{credentials:'same-origin'});
+            if(!r.ok)throw Error('Raw directory HTTP '+r.status);
+            const j=await r.json();
+            const d=j.data||j;
+            const dm=d.directory_metadata||d;
+            if(!Array.isArray(dm.content))
+                throw Error('Unsupported directory response');
+            for(const f of dm.content){
+                if(f.is_file!==false&&typeof f.name==='string')
+                    names.add(f.name);
+            }
+            const pg=j.pagination||d.pagination||dm.pagination||{};
+            const next=pg.next_page_after_value;
+            if(!next)break;
+            if(next===cursor)throw Error('Directory pagination stalled');
+            cursor=next;
+        }
+
+
+        const cells=[],hot=[],pressures=[];
+
+        for(const file of [...names].sort()){
+            const temperature=
+                /^[A-Za-z0-9_ -]+\.PID\.MV\.txt$/i.test(file);
+
+            const pressure=
+                /^[A-Za-z0-9_ -]+\.PG\.(MV|P)\.txt$/i.test(file);
+
+            if(!temperature&&!pressure)continue;
+
+            const name=temperature
+                ?file.replace(/\.PID\.MV\.txt$/i,'')
+                :file.replace(/\.txt$/i,'');
+
+            if(temperature&&
+                /^(Sub|Pyro|MC|MC_Heater|QMB)$/i.test(name))
+                continue;
+
+            const d=parse(await read(file));
+            if(!d.x.length)continue;
+
+            if(pressure){
+                const y=d.y.map(v=>v>0?v:null);
+                if(y.some(v=>v!==null)){
+                    pressures.push({
+                        x:d.x,y,name,
+                        type:'scatter',
+                        mode:'lines',
+                        connectgaps:false
+                    });
+                }
+                continue;
+            }
+
+            const isHotLip=/HL$/i.test(name);
+
+            const trace={
+                ...d,name,
+                type:'scatter',
+                mode:'lines',
+                line:{
+                    dash:isHotLip?'dash':'solid'
+                }
+            };
+
+            (isHotLip?hot:cells).push(trace);
+        }
+
+        const result=[];
+
+        if(cells.length||hot.length){
+            result.push(figure(
+                'Cell and Hot-Lip temperatures',
+                [...cells,...hot],
+                'Temperature (°C)'
+            ));
+        }
+
+        if(pressures.length){
+            const f=figure(
+                'Pressure sensors',
+                pressures,
+                'Pressure (mbar)'
+            );
+
+            const decades=Array.from({length:14},(_,i)=>i-10);
+
+            Object.assign(f.figure.layout.yaxis,{
+                type:'log',
+                range:[-10,3],
+                autorange:false,
+                tickmode:'array',
+                tickvals:decades.map(n=>Math.pow(10,n)),
+                ticktext:decades.map(n=>'10<sup>'+n+'</sup>'),
+                showgrid:true,
+                fixedrange:false
+            });
+            result.push(f);
+        }
+
+        return result;
+    }
+
     function mount({life,id,base,host,cache}) {
         const doc=host.ownerDocument, selected=life.byId.get(id), active=new Map(), alive=()=>layout.isConnected&&host.dataset.sample===id;
         host.dataset.sample=id;
@@ -4472,6 +4650,78 @@
             return root.pdiPlotlyPromise;
         }
         async function showFigures(card,figures,method) {
+            const mbe=['Growth','Shutters','Pyrometry','Reflectometry'].includes(method);
+
+            if(mbe){
+                for(const f of figures||[]){
+                    const section=node('section');
+                    section.style.marginBottom='8px';
+                    section.style.minWidth='0';
+                    card.append(section);
+
+                    section.append(node('h4',f.label||'Figure'));
+
+                    try{
+                        const source=typeof f.figure==='string'
+                            ?JSON.parse(f.figure):f.figure;
+
+                        if(!Array.isArray(source?.data))
+                            throw Error('Invalid Plotly figure');
+
+                        const spec=JSON.parse(JSON.stringify(source));
+                        const shutter=/shutter/i.test(f.label||'');
+                        const height=shutter
+                            ?Math.max(420,150+24*spec.data.length)
+                            :/pressure/i.test(f.label||'')?520:340;
+
+                        const layout={
+                            ...spec.layout,
+                            autosize:true,
+                            height,
+                            margin:{
+                                ...spec.layout?.margin,
+                                l:75,r:20,t:24,b:65,
+                                autoexpand:true
+                            }
+                        };
+                        delete layout.width;
+
+                        const config={
+                            ...spec.config,
+                            responsive:true,
+                            displayModeBar:true,
+                            displaylogo:false,
+                            staticPlot:false
+                        };
+
+                        const target=node('div',null,'dossier-plot');
+                        target.style.width='100%';
+                        target.style.height=height+'px';
+                        target.style.minHeight=height+'px';
+                        target.style.maxHeight='none';
+                        target.style.background='white';
+
+                        section.append(target);
+
+                        const plotly=await plotLibrary();
+                        if(!target.isConnected)return;
+
+                        await plotly.newPlot(
+                            target,spec.data,layout,config
+                        );
+
+                        if(spec.frames?.length)
+                            await plotly.addFrames(target,spec.frames);
+
+                    }catch(error){
+                        section.append(node('p',
+                            'Could not render figure: '+error.message
+                        ));
+                    }
+                }
+                return;
+            }
+
             const xrd=method==='XRD';
             const rows=xrd?xrdFigureRows(figures):(figures||[]).filter(f=>Array.isArray(f.figure?.data)).map(f=>[f]);
             for(const row of rows) {
@@ -4675,7 +4925,7 @@
                 const card=node('article',null,'dossier-dataset');panel.append(card);
                 card.append(node('p',item.scope+(item.stageIds.length?' · '+item.stageIds.map(a=>nameOf(life.byId.get(a))).join(', '):''),'dossier-scope'));
                 try {
-                    const fields={m_def:'*',name:'*',lab_id:'*',datetime:'*',figures:'*'};
+                    const fields={m_def:'*',name:'*',lab_id:'*',datetime:'*',figures:'*',data_file:'*'};
                     if(method==='Hall')fields.results={name:'*'};
                     if(method==='AFM')fields.results={image:'*',crop_image:'*',roughness:'*',scale:'*',surface_features:'*'};
                     const [e]=await datasetData(item.id+':'+(method==='AFM'?'afm':method==='Hall'?'hall':'figures'),()=>archives(base,[item.id],fields));
@@ -4690,8 +4940,23 @@
                     let figures=e.data.figures||[];
                     if(method==='Shutters')figures=figures.filter(f=>/shutter/i.test(f.label||''));
                     if(method==='Pyrometry')figures=figures.filter(f=>/temperat/i.test(f.label||''));
-                    if(method==='Growth')figures=figures.filter(f=>!/shutter|reflect/i.test(f.label||''));
                     if(method==='Reflectometry'&&item.inline)figures=figures.filter(f=>/reflect|laser/i.test(f.label||''));
+                    if(e.data.data_file&&(
+                        method==='Growth'&&!item.manual ||
+                        method==='Reflectometry'&&item.inline&&!figures.length
+                    )){
+                        try{
+                            const extra=await datasetData(
+                                'epic-raw:'+e.entry_id+':'+method,
+                                ()=>epicRawFigures(base,e,method)
+                            );
+                            figures=[...figures,...extra];
+                        }catch(error){
+                            card.append(node('p',
+                                'Could not load EPIC series: '+error.message
+                            ));
+                        }
+                    }
                     await showFigures(card,figures,method);
                     if(!figures.length&&!(method==='AFM'&&(e.data.results||[]).some(r=>r.image||r.crop_image)))card.append(node('p','No ready-to-display figure in this archive. Open the original NOMAD entry for raw/HDF5 or plugin-specific data.'));
                 }catch(e){card.append(node('p','Could not load data: '+e.message));}
