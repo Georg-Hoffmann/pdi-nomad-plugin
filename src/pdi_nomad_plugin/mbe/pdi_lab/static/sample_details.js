@@ -184,10 +184,35 @@
             scope:'Run '+growth.run+' · centre A'+(growth.centerInLineage?
                 ' · sample lineage':' · run context only, not this sample')};
     }
+    function rheedStage(life,stages,r){
+        const sample=r?.sample;
+        if(!sample)return null;
+
+        if(sample.sample_reference){
+            const id=refId(sample.sample_reference);
+            return stages.find(s=>s.physical&&s.id===id)||null;
+        }
+
+        const raw=String(sample.sample_id||'').trim();
+        if(!raw)return null;
+
+        const sid=/^m\d+$/i.test(raw)?raw+'_A':raw;
+        const matches=[...life.byId].filter(
+            ([,e])=>nameOf(e)===sid
+        );
+
+        if(matches.length!==1)return null;
+
+        return stages.find(
+            s=>s.physical&&s.id===matches[0][0]
+        )||null;
+    }
+
     function uniqueLinks(links) {
         const map = new Map();
         for (const x of links) {
-            const key = x.method+':'+x.id;
+            const key = x.method+':'+x.id+
+                (x.rheedResults?':'+x.stage:'');
             const previous = map.get(key);
             if (!previous || (!previous.stage && x.stage)) map.set(key,{...x,stageIds:x.stage?[x.stage]:[]});
             else if (previous.stage && x.stage && !previous.stageIds.includes(x.stage)) {
@@ -426,6 +451,55 @@
                 } catch(e) { issues.push('In-situ index incomplete: '+e.message); }
             })()
         ]);
+        try {
+            const entries=await pages(
+                base,'/entries/query',
+                {entry_type:'RHEEDMeasurement'},
+                {include:['entry_id']}
+            );
+
+            for(let i=0;i<entries.length;i+=100){
+                const rows=await archives(
+                    base,entries.slice(i,i+100).map(e=>e.entry_id),
+                    {
+                        m_def:'*',
+                        results:{
+                            sample:{
+                                sample_id:'*',
+                                sample_reference:'*'
+                            },
+                            datetime:'*'
+                        }
+                    }
+                );
+
+                for(const e of rows){
+                    for(let j=links.length-1;j>=0;j--){
+                        if(links[j].method==='RHEED'&&
+                           links[j].id===e.entry_id)
+                            links.splice(j,1);
+                    }
+
+                    for(const r of e.data.results||[]){
+                        const stage=rheedStage(life,stages,r);
+                        if(!stage)continue;
+
+                        links.push({
+                            id:e.entry_id,
+                            method:'RHEED',
+                            stage:stage.id,
+                            scope:relation(
+                                life,id,stage,dateOf(r)
+                            ),
+                            rheedResults:true
+                        });
+                    }
+                }
+            }
+        }catch(e){
+            issues.push('RHEED discovery incomplete: '+e.message);
+        }
+
         return {stages,links:uniqueLinks(links),issues};
     }
     async function history(base,life,id,api=root.PdiSampleLifecycle,getPages=pages,getArchives=archives) {
@@ -4925,6 +4999,168 @@
                 const card=node('article',null,'dossier-dataset');panel.append(card);
                 card.append(node('p',item.scope+(item.stageIds.length?' · '+item.stageIds.map(a=>nameOf(life.byId.get(a))).join(', '):''),'dossier-scope'));
                 try {
+                    if(method==='RHEED'&&item.rheedResults){
+                        const [e]=await datasetData(
+                            item.id+':rheed',
+                            ()=>archives(base,[item.id],{
+                                m_def:'*',name:'*',lab_id:'*',
+                                results:'*'
+                            })
+                        );
+
+                        if(!e)throw Error('Entry inaccessible');
+                        card.append(node('h3',nameOf(e)),linkFor(e));
+
+                        const rows=(e.data.results||[])
+                            .filter(r=>rheedStage(
+                                life,catalog.stages,r
+                            )?.id===item.stage)
+                            .sort((a,b)=>String(a.datetime||'')
+                                .localeCompare(String(b.datetime||'')));
+
+                        const grid=node('div');
+                        Object.assign(grid.style,{
+                            display:'grid',
+                            gridTemplateColumns:
+                                'repeat(auto-fit,minmax(min(100%,360px),1fr))',
+                            gap:'12px'
+                        });
+                        card.append(grid);
+
+                        const plotly=await plotLibrary();
+
+                        for(const r of rows){
+                            if(!panel.isConnected)return;
+
+                            const cell=node('div',null,'dossier-dataset');
+                            cell.style.minWidth='0';
+                            cell.style.overflowWrap='anywhere';
+                            grid.append(cell);
+
+                            const file=r.images||'';
+                            cell.append(node('h4',
+                                file.split('/').pop()||r.name||'RHEED'
+                            ));
+                            cell.append(node('p',r.datetime||'Undated'));
+
+                            cell.style.overflow='hidden';
+                            cell.style.boxSizing='border-box';
+
+                            for(const f of r.figures||[]){
+                                if(!Array.isArray(f.figure?.data))continue;
+
+                                const target=node('div');
+                                Object.assign(target.style,{
+                                    width:'100%',
+                                    maxWidth:'100%',
+                                    minWidth:'0',
+                                    overflow:'hidden'
+                                });
+                                cell.append(target);
+
+                                try {
+                                    const traces=f.figure.data.map(t=>{
+                                        if(t.type==='image'&&
+                                           Array.isArray(t.z?.[0])&&
+                                           !Array.isArray(t.z[0][0])){
+                                            return {
+                                                type:'heatmap',
+                                                z:t.z,
+                                                colorscale:'Gray',
+                                                showscale:false,
+                                                zsmooth:false
+                                            };
+                                        }
+
+                                        if(t.type==='heatmap')
+                                            return {...t,showscale:false};
+
+                                        return t;
+                                    });
+
+                                    const z=traces.find(t=>t.z)?.z;
+                                    const ny=z?.length||1;
+                                    const nx=z?.[0]?.length||1;
+
+                                    const width=()=>Math.max(100,
+                                        Math.floor(target.clientWidth||
+                                            cell.clientWidth-24));
+
+                                    const height=w=>Math.max(120,
+                                        Math.min(420,(w-12)*ny/nx+12));
+
+                                    let w=width();
+
+                                    const layout={
+                                        autosize:false,
+                                        width:w,
+                                        height:height(w),
+                                        margin:{l:6,r:6,t:6,b:6},
+                                        showlegend:false,
+                                        xaxis:{
+                                            visible:false,
+                                            constrain:'domain'
+                                        },
+                                        yaxis:{
+                                            visible:false,
+                                            autorange:'reversed',
+                                            scaleanchor:'x',
+                                            scaleratio:1,
+                                            constrain:'domain'
+                                        }
+                                    };
+
+                                    await plotly.newPlot(
+                                        target,traces,layout,
+                                        {responsive:false,displaylogo:false}
+                                    );
+
+                                    if(typeof ResizeObserver!=='undefined'){
+                                        const observer=new ResizeObserver(()=>{
+                                            if(!target.isConnected){
+                                                observer.disconnect();
+                                                return;
+                                            }
+                                            const next=width();
+                                            if(Math.abs(w-next)<2)return;
+                                            w=next;
+                                            plotly.relayout(target,{
+                                                width:w,height:height(w)
+                                            }).catch(()=>{});
+                                        });
+                                        observer.observe(cell);
+                                    }
+                                }catch(error){
+                                    target.remove();
+                                    cell.append(node('p',
+                                        'Preview unavailable: '+error.message));
+                                }
+                            }
+
+                            const url=rawImageUrl(base,e,file);
+                            if(url){
+                                const a=node('a','Original image');
+                                a.href=url;
+                                a.target='_blank';
+                                a.rel='noopener';
+                                cell.append(a);
+                            }
+
+                            const meta=node('details');
+                            meta.append(node('summary','Metadata'));
+                            meta.append(node('pre',JSON.stringify({
+                                sample:r.sample,
+                                substrate_holder:r.substrate_holder,
+                                measurement_settings:r.measurement_settings,
+                                notes:r.notes
+                            },null,2)));
+                            cell.append(meta);
+                        }
+
+                        if(!rows.length)
+                            card.append(node('p','No matching results.'));
+                        continue;
+                    }
                     const fields={m_def:'*',name:'*',lab_id:'*',datetime:'*',figures:'*',data_file:'*'};
                     if(method==='Hall')fields.results={name:'*'};
                     if(method==='AFM')fields.results={image:'*',crop_image:'*',roughness:'*',scale:'*',surface_features:'*'};
