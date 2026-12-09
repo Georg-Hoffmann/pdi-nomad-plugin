@@ -382,12 +382,17 @@
                 try {
                     const entries=await pages(base,'/entries/query',{'entry_references.target_entry_id':{any:stages.map(s=>s.id)}},
                         {include:['entry_id','entry_type','entry_name','upload_id']});
-                    const candidates=entries.filter(e=>methodOf(e.entry_type));
+                    const candidates=entries.filter(e=>
+                        methodOf(e.entry_type) ||
+                        /(?:^|[_\s-])hall(?:[_\s.-]|$)/i.test(e.entry_name||''));
                     for (let i=0;i<candidates.length;i+=100) {
                         const chunk=candidates.slice(i,i+100);
                         const info=await archives(base,chunk.map(e=>e.entry_id),{m_def:'*',samples:'*',datetime:'*',start_time:'*',name:'*'});
                         for (const e of info) {
-                            const method=methodOf(e.data.m_def)||methodOf(chunk.find(x=>x.entry_id===e.entry_id)?.entry_type);
+                            const metadata=chunk.find(x=>x.entry_id===e.entry_id);
+                            const method=methodOf(e.data.m_def)||
+                                methodOf(metadata?.entry_type)||
+                                (/(?:^|[_\s-])hall(?:[_\s.-]|$)/i.test(metadata?.entry_name||'')?'Hall':null);
                             if (!method) continue;
                             for (const match of matchMeasurement(life,id,stages,e.data))
                                 links.push({id:e.entry_id,method,...match});
