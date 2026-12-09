@@ -845,6 +845,85 @@
             }:null;
         }
 
+
+        function contactGeometry(rows) {
+            const names=[...new Set(
+                rows.flatMap(r=>
+                    r.config.replace(/\s/g,'').split('')
+                )
+            )];
+
+            if(names.length!==4)return null;
+
+            const zero=new Set(
+                rows.filter(r=>Math.abs(r.b)<1e-10)
+                    .map(r=>r.config)
+            );
+
+            function permutations(a){
+                if(!a.length)return [[]];
+                return a.flatMap((v,i)=>
+                    permutations(a.filter((_,j)=>i!==j))
+                        .map(rest=>[v,...rest])
+                );
+            }
+
+            const candidates=[];
+
+            for(const permutation of permutations(names)){
+                const map=Object.fromEntries(
+                    [...'BFGH'].map((c,i)=>[c,permutation[i]])
+                );
+
+                const convert=c=>
+                    c.replace(/[BFGH]/g,x=>map[x]);
+
+                const a=['GH FB','BF HG'].map(convert);
+                const b=['BH FG','GF HB'].map(convert);
+                const x=convert('GB FH');
+                const y=convert('HF BG');
+
+                const na=a.filter(c=>zero.has(c)).length;
+                const nb=b.filter(c=>zero.has(c)).length;
+
+                if(!na||!nb)continue;
+
+                const fields=[...new Set(rows.map(r=>r.b))];
+
+                const pairs=fields.filter(field=>
+                    rows.some(r=>r.b===field&&r.config===x)&&
+                    rows.some(r=>r.b===field&&r.config===y)
+                ).length;
+
+                candidates.push({
+                    a,b,x,y,pairs,score:na+nb
+                });
+            }
+
+            if(!candidates.length)return null;
+
+            candidates.sort((a,b)=>
+                b.pairs-a.pairs||b.score-a.score
+            );
+
+            const best=candidates[0];
+
+            const equal=candidates.filter(c=>
+                c.pairs===best.pairs&&
+                c.score===best.score
+            );
+
+            const polarity=new Set(
+                equal.map(c=>c.x+'|'+c.y)
+            );
+
+            return {
+                ...best,
+                hallValid:
+                    best.pairs>0&&polarity.size===1
+            };
+        }
+
         function parse(text,name='measurement.dat') {
             const lines=text.replace(/\r/g,'').split('\n');
             const sweep=/Bsweepdata/i.test(text);
@@ -858,7 +937,9 @@
                 software:{
                     rs:reported(text,'^sheet resistance:',
                         /sheet resistance:.*kOhm/i.test(text)?1000:1),
-                    hall:reported(text,'^Hall resistance:'),
+                    hall:reported(text,'^Hall resistance:',
+                        /^Hall resistance:.*mOhm/im.test(text)
+                            ?1e-3:1),
                     density:reported(text,
                         '^2D density\\s*\\[m\\^-2\\]:\\s*(?:\\([^)]*\\))?',1e-4),
                     mobility:reported(text,
@@ -925,8 +1006,11 @@
                 const group=names=>d.rows.filter(r=>
                     Math.abs(r.b)<1e-10&&names.includes(r.config));
 
-                const a=group(['GH FB','BF HG']);
-                const b=group(['BH FG','GF HB']);
+                const geometry=contactGeometry(d.rows);
+                d.contactGeometry=geometry;
+
+                const a=geometry?group(geometry.a):[];
+                const b=geometry?group(geometry.b):[];
 
                 if(a.length&&b.length){
                     d.ra=mean(a.map(r=>r.r));
@@ -945,8 +1029,15 @@
                 }
 
                 for(const field of [...new Set(d.rows.map(r=>r.b))]){
-                    const x=d.rows.filter(r=>r.b===field&&r.config==='GB FH');
-                    const y=d.rows.filter(r=>r.b===field&&r.config==='HF BG');
+                    if(!geometry||!geometry.hallValid)
+                        continue;
+
+                    const x=d.rows.filter(r=>
+                        r.b===field&&r.config===geometry.x
+                    );
+                    const y=d.rows.filter(r=>
+                        r.b===field&&r.config===geometry.y
+                    );
                     if(!x.length||!y.length)continue;
                     const ux=uncertainty(x.map(r=>r.u));
                     const uy=uncertainty(y.map(r=>r.u));
@@ -958,6 +1049,12 @@
                     });
                 }
             }
+
+            if(vdp&&d.contactGeometry&&
+                !d.contactGeometry.hallValid)
+                d.warnings.push(
+                    'Ambiguous or incomplete Hall contact geometry.'
+                );
 
             if(d.kind==='unknown')
                 d.warnings.push('Unrecognized measurement format.');
@@ -977,6 +1074,167 @@
                 );
 
             return d;
+        }
+
+
+        function resolveTemperature(path,tags=[],header=null){
+            const parts=String(path||'')
+                .replace(/\\/g,'/').split('/');
+
+            const filename=parts.pop()||'';
+            const folder=parts.join('/');
+
+            const valid=v=>Number.isFinite(v)&&v>0;
+
+            const numeric=v=>{
+                const n=Number(String(v).replace(',','.'));
+                return valid(n)?n:null;
+            };
+
+            const unique=values=>[
+                ...new Set(values.filter(valid))
+            ];
+
+            const warnings=[];
+
+            const specific=[];
+            const global=[];
+            const legacy=[];
+
+            for(const tag of Array.isArray(tags)?tags:[]){
+                if(typeof tag!=='string')continue;
+
+                let m=tag.trim().match(
+                    /^HallTemperature:(.+)=\s*(\d+(?:[.,]\d+)?)\s*K$/i
+                );
+
+                if(m){
+                    if(m[1]===filename)
+                        specific.push(numeric(m[2]));
+                    continue;
+                }
+
+                m=tag.trim().match(
+                    /^T\s*=\s*(\d+(?:[.,]\d+)?)\s*K$/i
+                );
+
+                if(m){
+                    global.push(numeric(m[1]));
+                    continue;
+                }
+
+                m=tag.trim().match(
+                    /^Temperature:\s*(\d+(?:[.,]\d+)?)\s*K$/i
+                );
+
+                if(m)
+                    legacy.push(numeric(m[1]));
+            }
+
+            function fromName(name){
+                const values=[];
+
+                const pattern=
+                    /(?:^|[^a-z0-9.,+-])(\d+(?:[.,]\d+)?)\s*K(?=$|[^a-z0-9])/gi;
+
+                for(const m of name.matchAll(pattern))
+                    values.push(numeric(m[1]));
+
+                return unique(values);
+            }
+
+            const candidates=[
+                ['File-specific tag',unique(specific)],
+                ['Global temperature tag',unique(global)],
+                ['Legacy temperature tag',unique(legacy)],
+                ['Filename',fromName(filename)],
+                ['Folder name',fromName(folder)]
+            ];
+
+            for(const [source,values] of candidates){
+                if(values.length>1){
+                    warnings.push(
+                        'Conflicting temperatures in '+source+': '+
+                        values.join(', ')+' K'
+                    );
+
+                    return {
+                        temperature:null,
+                        temperatureSource:'Conflicting '+source,
+                        temperatureProtected:true,
+                        warnings
+                    };
+                }
+
+                if(values.length===1){
+                    const temperature=values[0];
+
+                    if(valid(header)&&header!==temperature)
+                        warnings.push(
+                            'PT100 header differs from selected '+
+                            'temperature: '+header+' K vs '+temperature+' K.'
+                        );
+
+                    return {
+                        temperature,
+                        temperatureSource:source,
+                        temperatureProtected:true,
+                        warnings
+                    };
+                }
+            }
+
+            // Preserve the instrument reading as a fallback,
+            // but do not accept clearly invalid header values.
+            const usableHeader=valid(header)&&header<=500;
+
+            return {
+                temperature:usableHeader?header:null,
+                temperatureSource:usableHeader
+                    ?'PT100 header':'Unknown',
+                temperatureProtected:false,
+                warnings
+            };
+        }
+
+        function applyTemperature(d,tags=[]){
+            const headerTemperature=d.temperature;
+
+            const resolved=resolveTemperature(
+                d.name,tags,headerTemperature
+            );
+
+            return {
+                ...d,
+                headerTemperature,
+                temperature:resolved.temperature,
+                temperatureSource:resolved.temperatureSource,
+                temperatureProtected:resolved.temperatureProtected,
+                warnings:[
+                    ...(d.warnings||[]),
+                    ...resolved.warnings
+                ],
+                points:d.points.map(p=>({
+                    ...p,
+                    temp:resolved.temperature
+                }))
+            };
+        }
+
+        function temperatureFor(d,roomTemperature=false){
+            const assumed=Boolean(
+                roomTemperature&&
+                d.kind==='vdp'&&
+                !d.temperatureProtected
+            );
+
+            return {
+                temperature:assumed?296:d.temperature,
+                assumed,
+                source:assumed
+                    ?'Assumed room temperature'
+                    :d.temperatureSource||'PT100 header'
+            };
         }
 
         function rawPaths(entry) {
@@ -1006,7 +1264,13 @@
                         throw Error('File exceeds 10 MB limit');
 
                     const text=new TextDecoder('windows-1252').decode(bytes);
-                    files.push({...parse(text,path),url});
+                    files.push({
+                        ...applyTemperature(
+                            parse(text,path),
+                            entry.data.tags
+                        ),
+                        url
+                    });
                 }catch(error){
                     files.push({
                         name:path,url,error:error.message,
@@ -1032,7 +1296,12 @@
             return [...result.values()];
         }
 
-        return {parse,rawPaths,load,groups};
+        return {
+            parse,rawPaths,load,groups,
+            resolveTemperature,
+            applyTemperature,
+            temperatureFor
+        };
     })();
 
 
@@ -1138,21 +1407,109 @@
         }
 
         // Explicit room-temperature assumption for this series.
+
+        function rawDirectory(file){
+            const path=String(file.name||'')
+                .replace(/\\/g,'/');
+
+            return path.split('/').slice(0,-1).join('/');
+        }
+
+        function measurementTimestamp(text){
+            if(typeof text!=='string')return null;
+
+            const months=[
+                'jan','feb','mar','apr','may','jun',
+                'jul','aug','sep','oct','nov','dec'
+            ];
+
+            // Instrument-local timestamps.
+            // UTC is used only as a neutral numerical encoding,
+            // not as a claim about the instrument's time zone.
+            const pattern=/^\s*(\d{1,2})-([A-Za-z]{3})-(\d{2}|\d{4})\s*,?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?\s*$/im;
+
+            const m=text.match(pattern);
+
+            if(!m)return null;
+
+            const day=Number(m[1]);
+            const month=months.indexOf(m[2].toLowerCase());
+
+            let year=Number(m[3]);
+
+            if(year<100)year+=2000;
+
+            let hour=Number(m[4]);
+            const minute=Number(m[5]);
+            const second=Number(m[6]||0);
+            const meridiem=m[7]?.toUpperCase();
+
+            if(month<0||day<1||day>31||
+                minute>59||second>59)return null;
+
+            if(meridiem){
+                if(hour<1||hour>12)return null;
+                hour=hour%12+(meridiem==='PM'?12:0);
+            }else if(hour>23){
+                return null;
+            }
+
+            const value=Date.UTC(
+                year,month,day,hour,minute,second
+            );
+
+            const date=new Date(value);
+
+            if(date.getUTCFullYear()!==year||
+                date.getUTCMonth()!==month||
+                date.getUTCDate()!==day)return null;
+
+            return value;
+        }
+
+        function seriesTime(files){
+            const times=files.map(d=>
+                measurementTimestamp(d.text)
+            ).filter(Number.isFinite);
+
+            if(!times.length)return {
+                start:null,end:null,time:null,
+                known:0,total:files.length
+            };
+
+            const start=Math.min(...times);
+            const end=Math.max(...times);
+
+            return {
+                start,end,
+                time:start+(end-start)/2,
+                known:times.length,
+                total:files.length
+            };
+        }
+
         function groups(files,roomTemperature=false){
             const result=new Map();
 
             for(const d of files){
                 if(d.error||!d.points.length)continue;
 
-                const temperature=
-                    roomTemperature&&d.kind==='vdp'
-                        ?296:d.temperature;
+                const effective=HallFiles.temperatureFor(
+                    d,roomTemperature
+                );
+
+                const temperature=effective.temperature;
 
                 const key=d.kind==='sweep'||
                     d.current===null||temperature===null
-                    ?d.name
+                    ?JSON.stringify([d.entryId||'',d.name])
                     :JSON.stringify([
-                        d.kind,d.current,temperature
+                        d.kind,d.current,temperature,
+                        effective.assumed,
+                        [...(d.stageIds||[])].sort(),
+                        d.uploadId||'',
+                        d.entryId||'',
+                        rawDirectory(d)
                     ]);
 
                 if(!result.has(key)){
@@ -1160,6 +1517,12 @@
                         kind:d.kind,
                         current:d.current,
                         temperature,
+                        entryId:d.entryId||null,
+                        uploadId:d.uploadId||null,
+                        directory:rawDirectory(d),
+                        stageIds:[...(d.stageIds||[])].sort(),
+                        temperatureCorrected:effective.assumed,
+                        temperatureSource:effective.source,
                         files:[]
                     });
                 }
@@ -1167,7 +1530,10 @@
                 result.get(key).files.push(d);
             }
 
-            return [...result.values()];
+            return [...result.values()].map(g=>({
+                ...g,
+                ...seriesTime(g.files)
+            }));
         }
 
         function oddPoints(files){
@@ -1244,17 +1610,1218 @@
             };
         }
 
+        function softwareStatistics(files){
+            const result={};
+
+            for(const key of ['rs','hall','density','mobility']){
+                const values=files
+                    .map(d=>d.software?.[key]?.value)
+                    .filter(Number.isFinite);
+
+                const reportedUncertainties=files
+                    .map(d=>d.software?.[key]?.u)
+                    .filter(v=>Number.isFinite(v)&&v>=0);
+
+                result[key]={
+                    ...statistics(values),
+                    reportedUncertainties,
+                    totalFiles:files.length
+                };
+            }
+
+            return result;
+        }
+
+        function comparison(fit,sheet,tr,files){
+            const software=softwareStatistics(files);
+
+            const calculated={
+                rs:{value:sheet?.value,u:sheet?.u},
+                hall:{value:fit?.slope,u:fit?.se},
+                density:{value:tr?.n,u:tr?.un},
+                mobility:{value:tr?.mu,u:tr?.umu}
+            };
+
+            return Object.keys(calculated).map(key=>{
+                const a=calculated[key];
+                const b=software[key];
+
+                const deviation=
+                    Number.isFinite(a.value)&&
+                    Number.isFinite(b.value)&&
+                    b.value!==0
+                    ?100*(a.value-b.value)/Math.abs(b.value)
+                    :null;
+
+                return {
+                    key,calculated:a,
+                    software:b,deviation
+                };
+            });
+        }
+
+
+
+        function analyzeSeries(g){
+            const sheet=statistics(
+                g.files
+                    .filter(d=>d.sheet)
+                    .map(d=>d.sheet.rs)
+            );
+
+            const raw=g.files.flatMap(d=>
+                d.points.map(p=>({...p,file:d.name}))
+            );
+
+            const odd=g.kind==='vdp';
+
+            const fitPoints=odd
+                ?oddPoints(g.files)
+                :raw;
+
+            const fit=odd
+                ?originFit(fitPoints)
+                :Hall.fit(fitPoints,false,0.95);
+
+            const tr=transport(fit,sheet);
+
+            const software=softwareStatistics(g.files);
+
+            const calculated={
+                rs:{
+                    value:sheet?.value,
+                    u:sheet?.u,
+                    ci:sheet?.ci
+                },
+                hall:{
+                    value:fit?.slope,
+                    u:fit?.se,
+                    ci:fit?.ci
+                },
+                density:{
+                    value:tr?.n,
+                    u:tr?.un,
+                    ci:tr?.densityCI
+                },
+                mobility:{
+                    value:tr?.mu,
+                    u:tr?.umu,
+                    ci:null
+                }
+            };
+
+            return {
+                ...g,
+                raw,odd,fitPoints,fit,sheet,tr,
+                calculated,software,
+                carrierType:tr?.type||null,
+                provisional:g.kind==='sweep'&&
+                    raw.some(p=>Math.abs(p.b)>20)
+            };
+        }
+
+        function seriesResults(files,roomTemperature=false){
+            return groups(files,roomTemperature)
+                .map(analyzeSeries);
+        }
+
+        function evolutionAvailable(series){
+            const valid=series.filter(g=>
+                Object.values(g.calculated||{}).some(p=>
+                    Number.isFinite(p.value)
+                )
+            );
+
+            const times=new Set(
+                valid.map(g=>g.time).filter(Number.isFinite)
+            );
+
+            const temperatures=new Set(
+                valid
+                    .filter(g=>!g.temperatureCorrected)
+                    .map(g=>g.temperature)
+                    .filter(v=>Number.isFinite(v)&&v>0)
+            );
+
+            return {
+                time:times.size>=2,
+                temperature:temperatures.size>=2,
+                available:times.size>=2||temperatures.size>=2
+            };
+        }
+
+
+        function evolutionData(series,options={}){
+            const {
+                x='time',
+                y='rs',
+                xscale='linear',
+                yscale='linear',
+                source='calculated',
+                uncertainty='standard'
+            }=options;
+
+            const usable=series.filter(g=>!g.provisional);
+
+            const cohorts=new Map();
+
+            // Do not mix different physical samples,
+            // measurement methods or currents.
+            for(const g of usable){
+                const key=JSON.stringify([
+                    [...(g.stageIds||[])].sort(),
+                    g.kind,
+                    g.current,
+                    x==='time'||x==='date'
+                        ?g.temperature:null
+                ]);
+
+                if(!cohorts.has(key))
+                    cohorts.set(key,[]);
+
+                cohorts.get(key).push(g);
+            }
+
+            const traces=[];
+            const warnings=new Set();
+
+            if(series.some(g=>g.provisional))
+                warnings.add(
+                    'Provisional sweep results are excluded.'
+                );
+
+            const sources=source==='both'
+                ?['calculated','software']
+                :[source];
+
+            const scale=y==='rs'?1000:1;
+
+            for(const [key,items] of cohorts){
+                const times=items
+                    .map(g=>g.time)
+                    .filter(Number.isFinite);
+
+                const t0=times.length
+                    ?Math.min(...times):null;
+
+                for(const src of sources){
+                    const points=[];
+
+                    for(const g of items){
+                        const a=g[src]?.[
+                            y==='hallabs'?'hall':
+                            y==='hall3dabs'?'hall3d':y
+                        ];
+
+                        if(!Number.isFinite(a?.value))
+                            continue;
+
+                        if(src==='calculated'&&
+                            g.carrierType==='Unresolved'&&
+                            ['density','mobility','density3d'].includes(y)){
+                            warnings.add(
+                                'Unresolved carrier parameters excluded.'
+                            );
+                            continue;
+                        }
+
+                        let xv=null;
+
+                        if(x==='time'&&
+                            Number.isFinite(g.time)&&
+                            Number.isFinite(t0)){
+                            xv=(g.time-t0)/3600000;
+                        }
+
+                        if(x==='date'&&Number.isFinite(g.time))
+                            xv=g.time;
+
+                        if((x==='temperature'||x==='inverse')&&
+                            !g.temperatureCorrected&&
+                            Number.isFinite(g.temperature)&&
+                            g.temperature>0){
+                            xv=x==='inverse'
+                                ?1000/g.temperature
+                                :g.temperature;
+                        }
+
+                        if(!Number.isFinite(xv))continue;
+
+                        let value=a.value;
+
+                        if(y==='hallabs'||y==='hall3dabs')
+                            value=Math.abs(value);
+
+                        const yv=value/scale;
+
+                        if(xscale==='log'&&xv<=0){
+                            warnings.add(
+                                'Non-positive X values omitted on log axis.'
+                            );
+                            continue;
+                        }
+
+                        if(yscale==='log'&&yv<=0){
+                            warnings.add(
+                                'Non-positive Y values omitted on log axis.'
+                            );
+                            continue;
+                        }
+
+                        let lo=null,hi=null;
+
+                        if(uncertainty==='standard'&&
+                            Number.isFinite(a.u)&&a.u>=0){
+                            lo=a.u/scale;
+                            hi=a.u/scale;
+                        }
+
+                        if(uncertainty==='confidence'&&
+                            Array.isArray(a.ci)&&
+                            a.ci.length===2&&
+                            a.ci.every(Number.isFinite)){
+
+                            let bounds=[...a.ci];
+
+                            if(y==='hallabs'||y==='hall3dabs'){
+                                const crosses=
+                                    bounds[0]<=0&&bounds[1]>=0;
+
+                                const abs=bounds.map(Math.abs);
+
+                                bounds=[
+                                    crosses?0:Math.min(...abs),
+                                    Math.max(...abs)
+                                ];
+                            }
+
+                            lo=(value-bounds[0])/scale;
+                            hi=(bounds[1]-value)/scale;
+
+                            if(lo<0||hi<0)
+                                lo=hi=null;
+                        }
+
+                        if(yscale==='log'&&
+                            Number.isFinite(lo)&&
+                            yv-lo<=0){
+                            lo=hi=null;
+
+                            warnings.add(
+                                'Error intervals crossing zero '+
+                                'cannot be displayed on a log axis.'
+                            );
+                        }
+
+                        if(uncertainty!=='none'&&
+                            (!Number.isFinite(lo)||
+                             !Number.isFinite(hi))){
+                            warnings.add(
+                                'Some uncertainties are unavailable.'
+                            );
+                        }
+
+                        points.push({
+                            x:xv,
+                            y:yv,
+                            lo,hi,
+                            time:g.time,
+                            temperature:g.temperature,
+                            temperatureCorrected:
+                                g.temperatureCorrected,
+                            current:g.current,
+                            directory:g.directory,
+                            entryId:g.entryId,
+                            stageIds:g.stageIds,
+                            files:g.files?.length||0
+                        });
+                    }
+
+                    points.sort((a,b)=>a.x-b.x);
+
+                    if(!points.length)continue;
+
+                    traces.push({
+                        key,
+                        source:src,
+                        points,
+                        current:items[0].current,
+                        stageIds:items[0].stageIds||[],
+                        temperature:
+                            x==='time'||x==='date'
+                                ?items[0].temperature:null
+                    });
+                }
+            }
+
+            const distinct=new Set(
+                traces.flatMap(t=>t.points.map(p=>p.x))
+            );
+
+            return {
+                traces,
+                warnings:[...warnings],
+                distinct:distinct.size,
+                available:distinct.size>=2
+            };
+        }
+
+        function evolutionOptions(series){
+            const result=[];
+
+            for(const x of [
+                'time','date','temperature','inverse'
+            ]){
+                for(const y of [
+                    'rs','hall','hallabs','density','mobility',
+                    'conductance','resistivity','density3d',
+                    'conductivity','hall3d','hall3dabs'
+                ]){
+                    for(const source of [
+                        'calculated','software'
+                    ]){
+                        const d=evolutionData(series,{
+                            x,y,source,
+                            uncertainty:'none'
+                        });
+
+                        if(d.available)
+                            result.push({x,y,source});
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        function measurementTabs(files){
+            const result={
+                vdp:[],sweep:[],iv:[],cv:[],unknown:[]
+            };
+
+            for(const d of files){
+                const key=d.kind;
+
+                if(Object.hasOwn(result,key))
+                    result[key].push(d);
+                else
+                    result.unknown.push(d);
+            }
+
+            return result;
+        }
+
         return {
             t95,statistics,originFit,
-            groups,oddPoints,transport
+            groups,oddPoints,transport,
+            softwareStatistics,comparison,measurementTabs,
+            rawDirectory,measurementTimestamp,seriesTime,
+            seriesResults,evolutionAvailable,
+            analyzeSeries,evolutionData,evolutionOptions
         };
     })();
 
-    async function renderHall(card,files,node,plotLibrary){
+
+
+    function hallGraphQuantity(key,is3d){
+        const pairs=[
+            ['rs','resistivity'],
+            ['density','density3d'],
+            ['conductance','conductivity'],
+            ['hall','hall3d'],
+            ['hallabs','hall3dabs']
+        ];
+
+        for(const [sheet,bulk] of pairs){
+            if(key===sheet||key===bulk)
+                return is3d?bulk:sheet;
+        }
+
+        return key;
+    }
+
+
+    function hallDisplayScale(key){
+        return {
+            density3d:1e20,
+            resistivity:1e-6
+        }[key]||1;
+    }
+
+    function hallScaleTraces(traces,scale){
+        return traces.map(trace=>{
+            const result={
+                ...trace,
+                y:trace.y.map(v=>
+                    Number.isFinite(v)?v/scale:v
+                )
+            };
+
+            if(trace.error_y){
+                result.error_y={...trace.error_y};
+
+                for(const key of ['array','arrayminus']){
+                    if(Array.isArray(trace.error_y[key]))
+                        result.error_y[key]=
+                            trace.error_y[key].map(v=>
+                                Number.isFinite(v)?v/scale:v
+                            );
+                }
+            }
+
+            return result;
+        });
+    }
+
+    function createEvolutionBuilder(host,node,plotLibrary){
+        const H=HallSummary;
+
+        let series=[];
+        let is3d=false;
+        let thicknessNm=null;
+        let configurations=[];
+        let nextId=1;
+        let generation=0;
+
+        const xLabels={
+            time:'Elapsed time (h)',
+            date:'Measurement date',
+            temperature:'Temperature (K)',
+            inverse:'1000/T (K⁻¹)'
+        };
+
+        const yLabels={
+            rs:'Sheet resistance (kΩ/□)',
+            hall:'Hall coefficient (Ω/T)',
+            hallabs:'|Hall coefficient| (Ω/T)',
+            density:'Carrier concentration (cm⁻²)',
+            mobility:'Mobility (cm²/Vs)',
+            conductance:'Sheet conductance (S/□)',
+            resistivity:'Resistivity (10⁻⁶ Ω cm)',
+            density3d:'Carrier concentration (10²⁰ cm⁻³)',
+            conductivity:'Conductivity (S/cm)',
+            hall3d:'Hall coefficient (m³/C)',
+            hall3dabs:'|Hall coefficient| (m³/C)'
+        };
+
+        const sourceLabels={
+            calculated:'Recalculated',
+            software:'File average',
+            both:'Both'
+        };
+
+        const uncertaintyLabels={
+            standard:'Standard uncertainty (1σ)',
+            confidence:'95% confidence interval',
+            none:'No error bars'
+        };
+
+        const colors=[
+            '#2869a6','#b94c43','#38865b',
+            '#8663ad','#b98631','#368a91'
+        ];
+
+        function button(label,callback){
+            const b=node('button',label);
+            b.type='button';
+            b.onclick=callback;
+            return b;
+        }
+
+        function select(host,label,options,value,change){
+            const wrap=node('label');
+
+            wrap.style.cssText=
+                'display:flex;flex-direction:column;'+
+                'gap:4px;min-width:0;font-size:12px;';
+
+            wrap.append(node('span',label));
+
+            const control=node('select');
+
+            control.style.cssText=
+                'width:100%;min-width:0;';
+
+            for(const [key,title] of Object.entries(options)){
+                const o=node('option',title);
+                o.value=key;
+                control.append(o);
+            }
+
+            control.value=value;
+            control.onchange=()=>change(control.value);
+
+            wrap.append(control);
+            host.append(wrap);
+
+            return control;
+        }
+
+        function purge(container){
+            if(!root.Plotly)return;
+
+            for(const target of
+                container.querySelectorAll('.dossier-plot')){
+                if(target._fullLayout)
+                    root.Plotly.purge(target);
+            }
+        }
+
+        function dateText(v){
+            return Number.isFinite(v)
+                ?new Date(v).toISOString()
+                    .slice(0,16).replace('T',' ')
+                :'Unknown';
+        }
+
+        function render(){
+            const token=++generation;
+
+            purge(host);
+            host.replaceChildren();
+
+            const activeYLabels=Object.fromEntries(
+                Object.entries(yLabels).filter(
+                    ([key])=>hallGraphQuantity(key,is3d)===key
+                )
+            );
+
+            const available=H.evolutionOptions(series)
+                .filter(option=>
+                    Object.hasOwn(activeYLabels,option.y)
+                );
+
+            host.hidden=!available.length;
+
+            if(!available.length)return;
+
+            host.style.cssText=
+                'margin-top:24px;padding-top:16px;'+
+                'border-top:1px solid rgba(120,100,150,.25);';
+
+            const header=node('div');
+
+            header.style.cssText=
+                'display:flex;justify-content:space-between;'+
+                'align-items:center;gap:12px;flex-wrap:wrap;';
+
+            header.append(node('h3','Transport evolution'));
+
+            header.append(button('+ Create graph',()=>{
+                const first=available[0];
+
+                configurations.push({
+                    id:nextId++,
+                    x:first.x,
+                    y:first.y,
+                    source:first.source,
+                    xscale:'linear',
+                    yscale:'linear',
+                    uncertainty:'standard',
+                    connect:false
+                });
+
+                render();
+            }));
+
+            host.append(header);
+
+            const dimensionInfo=node('p',
+                is3d
+                    ?'3D transport · Conducting thickness: '+
+                        Number(thicknessNm.toPrecision(6))+
+                        ' nm. Only series assigned to this '+
+                        'thickness contribute to 3D quantities.'
+                    :'2D transport / sheet quantities'
+            );
+
+            dimensionInfo.style.cssText=
+                'font-size:12px;font-weight:600;';
+
+            host.append(dimensionInfo);
+
+            host.append(node('p',
+                series.length+
+                ' independent measurement series. '+
+                'Each point represents one complete series.'
+            ));
+
+            const grid=node('div');
+
+            grid.style.cssText=
+                'display:grid;'+
+                'grid-template-columns:'+
+                'repeat(auto-fit,minmax(min(100%,420px),1fr));'+
+                'gap:16px;align-items:start;';
+
+            // Never use more than two graph columns.
+            const rows=[];
+
+            for(let i=0;i<configurations.length;i+=2){
+                const row=node('div');
+
+                row.style.cssText=
+                    'display:grid;'+
+                    'grid-template-columns:'+
+                    'repeat(auto-fit,minmax(min(100%,420px),1fr));'+
+                    'gap:16px;margin-top:16px;';
+
+                host.append(row);
+                rows.push(row);
+            }
+
+            configurations.forEach((cfg,index)=>{
+                const card=node('div');
+
+                card.style.cssText=
+                    'border:1px solid rgba(120,100,150,.25);'+
+                    'border-radius:8px;padding:12px;'+
+                    'min-width:0;';
+
+                rows[Math.floor(index/2)].append(card);
+
+                const heading=node('div');
+
+                heading.style.cssText=
+                    'display:flex;justify-content:space-between;'+
+                    'align-items:center;gap:8px;';
+
+                heading.append(node('strong',
+                    'Graph '+cfg.id
+                ));
+
+                heading.append(button('Remove',()=>{
+                    configurations=configurations.filter(
+                        g=>g.id!==cfg.id
+                    );
+
+                    render();
+                }));
+
+                card.append(heading);
+
+                const controls=node('div');
+
+                controls.style.cssText=
+                    'display:grid;'+
+                    'grid-template-columns:repeat(2,minmax(0,1fr));'+
+                    'gap:10px;margin:12px 0;';
+
+                card.append(controls);
+
+                const target=node('div',null,'dossier-plot');
+
+                target.style.cssText=
+                    'width:100%;min-width:0;';
+
+                const status=node('div');
+
+                status.style.cssText=
+                    'font-size:11px;opacity:.85;'+
+                    'overflow-wrap:anywhere;';
+
+                card.append(target,status);
+
+                let revision=0;
+
+                async function drawGraph(){
+                    const rev=++revision;
+
+                    status.replaceChildren();
+
+                    const data=H.evolutionData(series,cfg);
+
+                    if(!data.available){
+                        purge(card);
+                        target.replaceChildren();
+
+                        status.append(node('p',
+                            'Fewer than two distinct valid X values '+
+                            'for this selection.'
+                        ));
+
+                        for(const warning of data.warnings)
+                            status.append(node('p',warning));
+
+                        return;
+                    }
+
+                    const traces=[];
+
+                    data.traces.forEach((group,i)=>{
+                        const color=colors[i%colors.length];
+
+                        const name=[
+                            sourceLabels[group.source],
+                            group.current+' µA',
+                            Number.isFinite(group.temperature)
+                                ?group.temperature+' K':null,
+                            'Group '+(i+1)
+                        ].filter(Boolean).join(' · ');
+
+                        // Missing uncertainty is not zero.
+                        // Draw separate traces for points with
+                        // and without known error intervals.
+                        const known=group.points.filter(p=>
+                            Number.isFinite(p.lo)&&
+                            Number.isFinite(p.hi)
+                        );
+
+                        const unknown=group.points.filter(p=>
+                            !Number.isFinite(p.lo)||
+                            !Number.isFinite(p.hi)
+                        );
+
+                        const traceFor=(points,withErrors,legend)=>{
+                            const trace={
+                                type:'scatter',
+                                mode:'markers',
+                                name,
+                                legendgroup:'group-'+i,
+                                showlegend:legend,
+                                x:points.map(p=>
+                                    cfg.x==='date'
+                                    ?new Date(p.x).toISOString()
+                                        .slice(0,19)
+                                    :p.x
+                                ),
+                                y:points.map(p=>p.y),
+                                marker:{
+                                    color,size:8,
+                                    symbol:
+                                        group.source==='software'
+                                        ?'diamond-open':'circle'
+                                },
+                                customdata:points.map(p=>[
+                                    dateText(p.time),
+                                    Number.isFinite(p.temperature)
+                                        ?p.temperature+' K'
+                                        :'Unknown',
+                                    p.temperatureCorrected
+                                        ?'Assumed temperature'
+                                        :'Recorded temperature',
+                                    p.current,
+                                    p.directory||'(root)',
+                                    p.entryId||'',
+                                    p.files,
+                                    p.lo,
+                                    p.hi
+                                ]),
+                                hovertemplate:
+                                    '%{x}<br>'+
+                                    '%{y:.6g}<br>'+
+                                    'Date: %{customdata[0]}<br>'+
+                                    'T: %{customdata[1]}<br>'+
+                                    '%{customdata[2]}<br>'+
+                                    'I: %{customdata[3]} µA<br>'+
+                                    'Folder: %{customdata[4]}<br>'+
+                                    'Entry: %{customdata[5]}<br>'+
+                                    'Files: %{customdata[6]}'+
+                                    '<extra>%{fullData.name}</extra>'
+                            };
+
+                            if(withErrors){
+                                trace.error_y={
+                                    type:'data',
+                                    symmetric:false,
+                                    array:points.map(p=>p.hi),
+                                    arrayminus:points.map(p=>p.lo),
+                                    visible:true,
+                                    color,
+                                    thickness:1.2,
+                                    width:4
+                                };
+                            }
+
+                            return trace;
+                        };
+
+                        if(known.length)
+                            traces.push(
+                                traceFor(known,true,true)
+                            );
+
+                        if(unknown.length)
+                            traces.push(
+                                traceFor(
+                                    unknown,false,!known.length
+                                )
+                            );
+
+                        if(cfg.connect&&group.points.length>1){
+                            traces.push({
+                                type:'scatter',
+                                mode:'lines',
+                                name,
+                                legendgroup:'group-'+i,
+                                showlegend:false,
+                                hoverinfo:'skip',
+                                x:group.points.map(p=>
+                                    cfg.x==='date'
+                                    ?new Date(p.x).toISOString()
+                                        .slice(0,19)
+                                    :p.x
+                                ),
+                                y:group.points.map(p=>p.y),
+                                line:{
+                                    color,width:1.3,
+                                    dash:group.source==='software'
+                                        ?'dot':'solid'
+                                }
+                            });
+                        }
+                    });
+
+                    const lib=await plotLibrary();
+
+                    if(token!==generation||
+                        rev!==revision||
+                        !target.isConnected)return;
+
+                    const layout={
+                        title:{
+                            text:yLabels[cfg.y]+' vs. '+
+                                xLabels[cfg.x],
+                            font:{size:14}
+                        },
+                        autosize:true,
+                        height:365,
+                        margin:{l:70,r:20,t:50,b:100},
+                        xaxis:{
+                            title:xLabels[cfg.x],
+                            type:cfg.x==='date'
+                                ?'date':cfg.xscale,
+                            automargin:true
+                        },
+                        yaxis:{
+                            title:yLabels[cfg.y],
+                            type:cfg.yscale,
+                            automargin:true
+                        },
+                        legend:{
+                            orientation:'h',
+                            y:-0.28,
+                            font:{size:10}
+                        },
+                        hovermode:'closest'
+                    };
+
+                    const config={
+                        responsive:true,
+                        displaylogo:false,
+                        toImageButtonOptions:{
+                            format:'svg',
+                            filename:'transport_graph_'+cfg.id
+                        }
+                    };
+
+                    const displayTraces=hallScaleTraces(
+                        traces,hallDisplayScale(cfg.y)
+                    );
+
+                    if(target._fullLayout&&lib.react)
+                        await lib.react(
+                            target,displayTraces,layout,config
+                        );
+                    else
+                        await lib.newPlot(
+                            target,displayTraces,layout,config
+                        );
+
+                    if(rev!==revision)return;
+
+                    for(const warning of data.warnings)
+                        status.append(node('p',warning));
+
+                    if(cfg.x==='time')
+                        status.append(node('p',
+                            'Elapsed time starts at the first '+
+                            'measurement in each compatible group.'
+                        ));
+                }
+
+                function redraw(){
+                    drawGraph().catch(error=>
+                        status.append(node('p',
+                            'Graph error: '+error.message
+                        ))
+                    );
+                }
+
+                function change(key,value){
+                    cfg[key]=value;
+                    redraw();
+                }
+
+                select(
+                    controls,'X-axis',xLabels,cfg.x,
+                    value=>{
+                        cfg.x=value;
+
+                        if(value==='date')
+                            cfg.xscale='linear';
+
+                        xscale.value=cfg.xscale;
+                        xscale.disabled=value==='date';
+
+                        redraw();
+                    }
+                );
+
+                select(
+                    controls,'Y-axis',activeYLabels,cfg.y,
+                    value=>change('y',value)
+                );
+
+                const scaleLabels={
+                    linear:'Linear',
+                    log:'Logarithmic'
+                };
+
+                const xscale=select(
+                    controls,'X scale',scaleLabels,
+                    cfg.xscale,
+                    value=>change('xscale',value)
+                );
+
+                xscale.disabled=cfg.x==='date';
+
+                select(
+                    controls,'Y scale',scaleLabels,
+                    cfg.yscale,
+                    value=>change('yscale',value)
+                );
+
+                select(
+                    controls,'Data source',sourceLabels,
+                    cfg.source,
+                    value=>change('source',value)
+                );
+
+                select(
+                    controls,'Error bars',uncertaintyLabels,
+                    cfg.uncertainty,
+                    value=>change('uncertainty',value)
+                );
+
+                const label=node('label');
+                const checkbox=node('input');
+
+                checkbox.type='checkbox';
+                checkbox.checked=cfg.connect;
+
+                checkbox.onchange=()=>
+                    change('connect',checkbox.checked);
+
+                label.append(
+                    checkbox,
+                    node('span',' Connect compatible points')
+                );
+
+                controls.append(label);
+
+                redraw();
+            });
+        }
+
+        return function update(next,dNm=null){
+            series=next;
+
+            thicknessNm=
+                Number.isFinite(dNm)&&dNm>0
+                    ?dNm:null;
+
+            is3d=thicknessNm!==null;
+
+            configurations=configurations.map(cfg=>({
+                ...cfg,
+                y:hallGraphQuantity(cfg.y,is3d)
+            }));
+
+            render();
+        };
+    }
+
+
+    function hallThicknessParameters(parameters,dNm=null,uNm=null){
+        const result={...parameters};
+
+        const validThickness=
+            Number.isFinite(dNm)&&dNm>0;
+
+        const validThicknessUncertainty=
+            Number.isFinite(uNm)&&uNm>=0;
+
+        function convert(key,transform,derivative,thicknessPower=0){
+            const a=parameters?.[key];
+
+            if(!Number.isFinite(a?.value))
+                return null;
+
+            const value=transform(a.value);
+
+            if(!Number.isFinite(value))
+                return null;
+
+            const measurementU=
+                Number.isFinite(a.u)&&a.u>=0
+                    ?Math.abs(derivative(a.value))*a.u
+                    :null;
+
+            const thicknessU=
+                thicknessPower!==0&&
+                validThickness&&
+                validThicknessUncertainty
+                    ?Math.abs(
+                        thicknessPower*value*uNm/dNm
+                    )
+                    :null;
+
+            const u=measurementU===null
+                ?null
+                :Math.hypot(
+                    measurementU,thicknessU??0
+                );
+
+            let ci=null;
+
+            // Intervals are conditional on fixed thickness.
+            // Never silently convert a standard uncertainty
+            // of thickness into an exact confidence interval.
+            if(Array.isArray(a.ci)&&a.ci.length===2){
+                const bounds=a.ci.map(transform);
+
+                if(bounds.every(v=>!Number.isNaN(v)))
+                    ci=[
+                        Math.min(...bounds),
+                        Math.max(...bounds)
+                    ];
+            }
+
+            return {
+                value,u,ci,
+                measurementU,
+                thicknessU,
+                thicknessNm:validThickness?dNm:null
+            };
+        }
+
+        if(parameters?.rs?.value>0){
+            result.conductance=convert(
+                'rs',v=>1/v,
+                v=>-1/(v*v)
+            );
+
+            if(parameters.rs.ci?.[0]<=0&&
+                result.conductance)
+                result.conductance.ci=null;
+        }
+
+        if(!validThickness)
+            return result;
+
+        const dCm=dNm*1e-7;
+        const dM=dNm*1e-9;
+
+        if(parameters?.rs?.value>0){
+            result.resistivity=convert(
+                'rs',v=>v*dCm,
+                ()=>dCm,1
+            );
+
+            result.conductivity=convert(
+                'rs',v=>1/(v*dCm),
+                v=>-1/(v*v*dCm),-1
+            );
+
+            if(parameters.rs.ci?.[0]<=0&&
+                result.conductivity)
+                result.conductivity.ci=null;
+        }
+
+        if(parameters?.density?.value>0){
+            result.density3d=convert(
+                'density',v=>v/dCm,
+                ()=>1/dCm,-1
+            );
+        }
+
+        result.hall3d=convert(
+            'hall',v=>v*dM,
+            ()=>dM,1
+        );
+
+        return result;
+    }
+
+    function hallThicknessOptions(layers){
+        const options=[];
+        const seen=new Set();
+
+        let complete=layers.length>0;
+        let total=0;
+
+        for(const [index,layer] of layers.entries()){
+            // NOMAD archive geometry.height is stored
+            // in SI units (metres).
+            const height=
+                layer.entry?.data?.geometry?.height;
+
+            const nm=Number.isFinite(height)
+                ?height*1e9:null;
+
+            if(!Number.isFinite(nm)||nm<=0){
+                complete=false;
+                continue;
+            }
+
+            const name=layer.name||
+                layer.entry?.data?.name||
+                'Layer '+(index+1);
+
+            options.push({
+                key:'layer:'+index,
+                name,nm,
+                label:
+                    name+' · '+
+                    Number(nm.toPrecision(6))+
+                    ' nm (nominal)'
+            });
+
+            const id=layer.entry?.entry_id;
+
+            if(id&&seen.has(id))
+                complete=false;
+
+            if(id)seen.add(id);
+
+            total+=nm;
+        }
+
+        if(complete&&options.length>1){
+            options.push({
+                key:'total',
+                name:'Total film stack',
+                nm:total,
+                label:'Total film stack · '+
+                    Number(total.toPrecision(6))+
+                    ' nm (nominal)'
+            });
+        }
+
+        return options;
+    }
+
+    async function renderHall(card,files,node,plotLibrary,thicknessContext={}){
         const H=HallSummary;
 
         const fmt=v=>Number.isFinite(v)
-            ?Number(v.toPrecision(5)).toString()
+            ?(
+                v!==0&&
+                (Math.abs(v)>=1e5||Math.abs(v)<1e-3)
+                    ?v.toExponential(4)
+                    :Number(v.toPrecision(5)).toString()
+            )
             :v===Infinity?'Unbounded':'Not available';
 
         function estimate(v,u){
@@ -1388,6 +2955,48 @@
                 displaylogo:false
             });
 
+            const sweepTrace=traces.find(
+                t=>t.name==='Sweep data'
+            );
+
+            if(sweepTrace&&sweepFilters.has(sweepTrace.meta)){
+                const f=sweepFilters.get(sweepTrace.meta);
+                const selected=new Set();
+
+                const button=node('button','Exclude selected points');
+                button.disabled=true;
+                const extra=node('details');
+                extra.append(node('summary','Advanced point exclusion'));
+                extra.append(button);
+                host.append(extra);
+
+                function select(event){
+                    selected.clear();
+
+                    for(const p of event?.points||[]){
+                        if(p.data.name==='Sweep data'&&
+                            Number.isInteger(p.customdata))
+                            selected.add(p.customdata);
+                    }
+
+                    button.disabled=!selected.size;
+                    button.textContent=
+                        'Exclude selected points ('+
+                        selected.size+')';
+                }
+
+                target.on('plotly_click',select);
+                target.on('plotly_selected',select);
+                target.on('plotly_deselect',()=>select(null));
+
+                button.onclick=()=>{
+                    for(const line of selected)
+                        f.excluded.add(line);
+
+                    redrawSweep();
+                };
+            }
+
             return target;
         }
 
@@ -1397,40 +3006,422 @@
         }
 
         const available=files.filter(d=>!d.error);
+        const sweepFilters=new Map();
+
+        function sweepKey(d){
+            return JSON.stringify([
+                d.uploadId,d.entryId,d.name
+            ]);
+        }
+
+        function filteredFiles(){
+            return available.map(d=>{
+                const f=sweepFilters.get(sweepKey(d));
+                if(!f)return d;
+                return {...d,points:d.points.filter(p=>
+                    p.b>=f.min&&p.b<=f.max&&
+                    !f.excluded.has(p.line)
+                )};
+            });
+        }
+
+        function redrawSweep(){
+            for(const f of sweepFilters.values())
+                f.refresh();
+
+            return draw().catch(e=>
+                output.append(node('p',e.message))
+            );
+        }
+
+        for(const d of available.filter(
+            d=>d.kind==='sweep'
+        )){
+            const key=sweepKey(d);
+            const f={
+                min:-Infinity,
+                max:Infinity,
+                excluded:new Set()
+            };
+            sweepFilters.set(key,f);
+
+            const panel=details(card,
+                'Fit interval: '+d.name
+            );
+
+            const controls=node('div');
+            controls.style.cssText=
+                'display:flex;flex-wrap:wrap;'+
+                'gap:10px;margin:12px 0';
+
+            const low=node('input');
+            const high=node('input');
+
+            for(const input of [low,high]){
+                input.type='number';
+                input.step='any';
+                input.style.width='110px';
+            }
+
+            low.placeholder='No minimum';
+            high.placeholder='No maximum';
+
+            const l=node('label','B min (T): ');
+            const h=node('label','B max (T): ');
+            l.append(low);
+            h.append(high);
+
+            const apply=node('button','Apply fit range');
+            const reset=node('button','Reset all exclusions');
+
+            const status=node('p');
+            const rows=details(panel,'Inspect measurement points');
+            const list=node('div');
+            rows.append(list);
+
+            panel.open=true;
+            f.panel=panel;
+            panel.insertBefore(controls,rows);
+            panel.insertBefore(status,rows);
+            controls.append(l,h,apply,reset);
+
+            f.refresh=()=>{
+                const valid=p=>
+                    p.b>=f.min&&p.b<=f.max&&
+                    !f.excluded.has(p.line);
+
+                const n=d.points.filter(valid).length;
+                status.textContent=
+                    n+' / '+d.points.length+
+                    ' points included in analysis';
+
+                list.replaceChildren();
+                list.style.cssText=
+                    'max-height:350px;overflow:auto';
+
+                for(const p of d.points){
+                    const row=node('label');
+                    row.style.cssText=
+                        'display:flex;gap:12px;padding:4px';
+
+                    const check=node('input');
+                    check.type='checkbox';
+                    check.checked=valid(p);
+                    check.disabled=
+                        p.b<f.min||p.b>f.max;
+
+                    check.onchange=()=>{
+                        if(check.checked)
+                            f.excluded.delete(p.line);
+                        else
+                            f.excluded.add(p.line);
+                        redrawSweep();
+                    };
+
+                    row.append(check,node('span',
+                        'Line '+p.line+
+                        ' | B = '+fmt(p.b)+' T'+
+                        ' | R = '+fmt(p.y)+' Ω'+
+                        (valid(p)?'':' | Excluded')
+                    ));
+
+                    list.append(row);
+                }
+            };
+
+            apply.onclick=()=>{
+                const a=low.value===''?
+                    -Infinity:Number(low.value);
+                const b=high.value===''?
+                    Infinity:Number(high.value);
+
+                if(low.validity.badInput||
+                    high.validity.badInput||
+                    a>=b||Number.isNaN(a)||Number.isNaN(b)){
+                    status.textContent='Invalid field range';
+                    return;
+                }
+
+                f.min=a;
+                f.max=b;
+                redrawSweep();
+            };
+
+            reset.onclick=()=>{
+                f.min=-Infinity;
+                f.max=Infinity;
+                f.excluded.clear();
+                low.value='';
+                high.value='';
+                redrawSweep();
+            };
+
+            f.refresh();
+        }
 
         card.append(node('h4','Hall transport'));
 
-        // Default to 296 K only for the known RT test series.
-        // Other datasets retain their recorded temperature.
-        const knownRT=available.length>0&&
-            available.every(d=>
-                d.kind==='vdp'&&
-                /^m82762_A_/i.test(d.name.split('/').pop())
-            );
 
-        const settings=details(card,'Analysis settings');
+        // Never assume a temperature globally.
+        const rt={checked:false};
 
-        const rtLabel=node('label');
-        const rt=node('input');
 
-        rt.type='checkbox';
-        rt.checked=knownRT;
-
-        rtLabel.append(
-            rt,
-            node('span',' Assume room temperature (296 K) for VdP files')
+        const nominalOptions=hallThicknessOptions(
+            thicknessContext.layers||[]
         );
 
-        settings.append(rtLabel);
+        const thicknessSettings=details(
+            card,'Transport dimensionality / conducting thickness'
+        );
 
-        settings.append(node('p',
-            'Original PT100 readings are preserved. '+
-            'Room-temperature mode overrides them only for analysis.'
+        thicknessSettings.open=true;
+
+        const thicknessMode=node('select');
+
+        thicknessMode.setAttribute(
+            'aria-label','Conducting thickness'
+        );
+
+        const addThicknessOption=(value,label)=>{
+            const o=node('option',label);
+            o.value=value;
+            thicknessMode.append(o);
+        };
+
+        addThicknessOption('2d','2D transport / 2DEG');
+
+        for(const option of nominalOptions)
+            addThicknessOption(option.key,option.label);
+
+        addThicknessOption(
+            'custom','Custom conducting thickness'
+        );
+
+        const modeLabel=node('label','Transport model: ');
+        modeLabel.append(thicknessMode);
+        thicknessSettings.append(modeLabel);
+
+        thicknessMode.value='2d';
+
+        const thicknessRow=node('div');
+
+        thicknessRow.style.cssText=
+            'display:flex;flex-wrap:wrap;'+
+            'gap:12px;margin:12px 0;';
+
+        const thicknessInput=node('input');
+        thicknessInput.type='number';
+        thicknessInput.min='0';
+        thicknessInput.step='any';
+        thicknessInput.placeholder='Thickness in nm';
+        thicknessInput.setAttribute(
+            'aria-label','Effective thickness (nm)'
+        );
+
+        const uncertaintyInput=node('input');
+        uncertaintyInput.type='number';
+        uncertaintyInput.min='0';
+        uncertaintyInput.step='any';
+        uncertaintyInput.placeholder='Unknown';
+        uncertaintyInput.setAttribute(
+            'aria-label','Thickness standard uncertainty (nm)'
+        );
+
+        const dLabel=node('label','Thickness (nm): ');
+        dLabel.append(thicknessInput);
+
+        const uLabel=node(
+            'label','Standard uncertainty (nm): '
+        );
+        uLabel.append(uncertaintyInput);
+
+        thicknessRow.append(dLabel,uLabel);
+
+        thicknessSettings.append(thicknessRow);
+
+        const thicknessMessage=node('p');
+
+        thicknessSettings.append(thicknessMessage);
+
+        const thicknessApply=node('button','Apply thickness');
+        thicknessApply.type='button';
+
+        thicknessSettings.append(thicknessApply);
+
+        thicknessSettings.append(node('p',
+            'Nominal thickness is only a suggestion. '+
+            'Select the electrically active thickness. '+
+            'The original sheet quantities are preserved. '+
+            'Thickness uncertainty is shared by all '+
+            'temperature points; confidence intervals '+
+            'are conditional on the selected thickness.'
         ));
 
-        const output=node('div');
-        card.append(output);
+        if(thicknessContext.error){
+            thicknessSettings.append(node('p',
+                'Nominal layers unavailable: '+
+                thicknessContext.error+
+                '. Custom thickness remains available.'
+            ));
+        }
 
+        let appliedThickness=null;
+        let appliedThicknessU=null;
+
+        function syncThicknessControls(){
+            const mode=thicknessMode.value;
+
+            thicknessRow.hidden=mode==='2d';
+
+            dLabel.hidden=mode==='2d';
+            uLabel.hidden=mode==='2d';
+
+            thicknessInput.disabled=mode!=='custom';
+
+            const nominal=nominalOptions.find(
+                o=>o.key===mode
+            );
+
+            if(nominal){
+                thicknessInput.value=String(nominal.nm);
+            }else if(mode==='2d'){
+                thicknessInput.value='';
+            }
+
+            thicknessApply.disabled=false;
+        }
+
+        function applyThickness(){
+            const mode=thicknessMode.value;
+
+            if(mode==='2d'){
+                appliedThickness=null;
+                appliedThicknessU=null;
+
+                thicknessMessage.textContent=
+                    '2D transport: no conducting thickness assumed.';
+
+                return true;
+            }
+
+            const nominal=nominalOptions.find(
+                o=>o.key===mode
+            );
+
+            const d=nominal
+                ?nominal.nm:Number(thicknessInput.value);
+
+            const u=uncertaintyInput.value.trim()===''
+                ?null:Number(uncertaintyInput.value);
+
+            if(!Number.isFinite(d)||d<=0){
+                thicknessMessage.textContent=
+                    'Enter a finite thickness greater than zero.';
+                return false;
+            }
+
+            if(u!==null&&
+                (!Number.isFinite(u)||u<0||u>=d)){
+                thicknessMessage.textContent=
+                    'Thickness uncertainty must be non-negative '+
+                    'and smaller than the thickness.';
+                return false;
+            }
+
+            appliedThickness=d;
+            appliedThicknessU=u;
+
+            thicknessMessage.textContent=
+                'Applied conducting thickness: '+
+                fmt(d)+' nm'+
+                (u===null
+                    ?' (thickness uncertainty not specified)'
+                    :' ± '+fmt(u)+' nm')+
+                '. Applies only to the current physical sample.';
+
+            return true;
+        }
+
+        thicknessMode.onchange=()=>{
+            uncertaintyInput.value='';
+            syncThicknessControls();
+        };
+
+        syncThicknessControls();
+        applyThickness();
+
+        thicknessApply.onclick=()=>{
+            if(applyThickness()){
+                draw().catch(error=>
+                    thicknessMessage.textContent=
+                        'Analysis error: '+error.message
+                );
+            }
+        };
+
+        const temperatureInfo=node('div');
+        card.append(temperatureInfo);
+
+        const temperatureGroups=new Map();
+
+        for(const d of available){
+            const key=Number.isFinite(d.temperature)
+                ?d.temperature:null;
+
+            if(!temperatureGroups.has(key))
+                temperatureGroups.set(key,[]);
+
+            temperatureGroups.get(key).push(d);
+        }
+
+        const temperatures=[...temperatureGroups.keys()]
+            .sort((a,b)=>(a??Infinity)-(b??Infinity));
+
+        temperatureInfo.append(node('h4',
+            'Temperature overview'
+        ));
+
+        table(
+            temperatureInfo,
+            [
+                'Temperature',
+                'Files',
+                'Analyzable files',
+                'Hall points',
+                'Temperature source'
+            ],
+            temperatures.map(temp=>{
+                const ds=temperatureGroups.get(temp);
+
+                return [
+                    temp===null?'Unknown':temp+' K',
+                    ds.length,
+                    ds.filter(d=>d.points.length>0).length,
+                    ds.reduce((n,d)=>n+d.points.length,0),
+                    [...new Set(ds.map(d=>
+                        d.temperatureSource||'Unknown'
+                    ))].join(', ')
+                ];
+            })
+        );
+
+        const seriesControls=node('div');
+        seriesControls.style.cssText=
+            'margin:12px 0;';
+
+        const output=node('div');
+
+        const evolutionHost=node('div');
+
+        card.append(
+            seriesControls,output,evolutionHost
+        );
+
+        const updateEvolution=createEvolutionBuilder(
+            evolutionHost,node,plotLibrary
+        );
+
+        let selectedSeries=null;
         let generation=0;
 
         async function draw(){
@@ -1442,12 +3433,119 @@
                 }
             }
 
+            for(const f of sweepFilters.values())
+                card.insertBefore(f.panel,output);
+
             output.replaceChildren();
 
-            const groups=H.groups(available,rt.checked);
+            const groups=H.seriesResults(
+                filteredFiles(),false
+            ).sort((a,b)=>
+                (a.temperature??Infinity)-
+                (b.temperature??Infinity)
+            ).map(group=>{
+                const stages=group.stageIds||[];
+
+                const applies=
+                    stages.length===1&&
+                    stages[0]===thicknessContext.sampleId;
+
+                const d=applies?appliedThickness:null;
+                const u=applies?appliedThicknessU:null;
+
+                return {
+                    ...group,
+                    thicknessNm:d,
+                    thicknessUNm:u,
+                    calculated:hallThicknessParameters(
+                        group.calculated||{},d,u
+                    ),
+                    software:hallThicknessParameters(
+                        group.software||{},d,u
+                    )
+                };
+            });
+
+            if(!groups.length){
+                output.append(node('p',
+                    'No analyzable Hall measurement series found. '+
+                    'Check the temperature overview and raw file warnings.'
+                ));
+                updateEvolution([]);
+                return;
+            }
+
+            updateEvolution(
+                groups,appliedThickness
+            );
+
+            function seriesKey(group){
+                return JSON.stringify([
+                    group.entryId,
+                    group.directory,
+                    group.stageIds,
+                    group.current,
+                    group.temperature,
+                    group.files.map(d=>d.name)
+                ]);
+            }
+
+            seriesControls.replaceChildren();
+
+            if(!groups.some(g=>
+                seriesKey(g)===selectedSeries)){
+                selectedSeries=groups.length
+                    ?seriesKey(groups[0]):null;
+            }
+
+            if(groups.length>1){
+                const label=node('label',
+                    'Measurement series: '
+                );
+
+                const select=node('select');
+
+                select.style.cssText=
+                    'max-width:100%;margin-left:8px;';
+
+                for(const group of groups){
+                    const date=Number.isFinite(group.time)
+                        ?new Date(group.time)
+                            .toISOString()
+                            .slice(0,16)
+                            .replace('T',' ')
+                        :'Unknown date';
+
+                    const option=node('option',
+                        date+' · '+
+                        fmt(group.temperature)+' K · '+
+                        fmt(group.current)+' µA · '+
+                        group.files.length+' files · '+
+                        (group.directory||group.entryId||'')
+                    );
+
+                    option.value=seriesKey(group);
+                    select.append(option);
+                }
+
+                select.value=selectedSeries;
+
+                select.onchange=()=>{
+                    selectedSeries=select.value;
+                    draw().catch(error=>
+                        output.append(node('p',error.message))
+                    );
+                };
+
+                label.append(select);
+                seriesControls.append(label);
+            }
 
             for(const group of groups){
                 if(token!==generation)return;
+
+                if(seriesKey(group)!==selectedSeries)
+                    continue;
 
                 const section=node('section');
                 section.style.marginTop='12px';
@@ -1456,9 +3554,12 @@
 
                 const g=group.files;
 
-                const raw=g.flatMap(d=>d.points.map(p=>({
-                    ...p,file:d.name
-                })));
+                const raw=group.raw;
+
+                if(group.kind==='sweep'){
+                    const f=sweepFilters.get(sweepKey(g[0]));
+                    if(f)section.append(f.panel);
+                }
 
                 const meta=node('p',
                     fmt(group.temperature)+' K · '+
@@ -1471,6 +3572,116 @@
                     'font-size:12px;opacity:.8;margin:5px 0 12px';
 
                 section.append(meta);
+
+                const derivedKeys=[
+                    ['conductance',
+                        'Sheet conductance','S/□'],
+                    ['resistivity',
+                        'Resistivity','Ω cm'],
+                    ['density3d',
+                        'Volume carrier density','cm⁻³'],
+                    ['conductivity',
+                        'Conductivity','S/cm'],
+                    ['hall3d',
+                        '3D Hall coefficient','m³/C']
+                ];
+
+                const derivedRows=[];
+
+                for(const [key,label,unit] of derivedKeys){
+                    const a=group.calculated?.[key];
+                    const b=group.software?.[key];
+
+                    if(key==='density3d'&&
+                        group.carrierType==='Unresolved'){
+                        // Do not display an unresolved
+                        // calculated carrier density as certain.
+                        if(!Number.isFinite(b?.value))
+                            continue;
+                    }
+
+                    if(!Number.isFinite(a?.value)&&
+                        !Number.isFinite(b?.value))
+                        continue;
+
+                    const unresolved=
+                        key==='density3d'&&
+                        group.carrierType==='Unresolved';
+
+                    derivedRows.push([
+                        label+' ('+unit+')',
+                        unresolved
+                            ?'Unresolved'
+                            :estimate(a?.value,a?.u),
+                        estimate(b?.value,b?.u),
+                        unresolved
+                            ?'Unresolved'
+                            :ci(a?.ci),
+                        ci(b?.ci)
+                    ]);
+                }
+
+                if(derivedRows.length){
+                    const derivedBox=details(
+                        section,
+                        'Additional transport parameters'
+                    );
+
+                    derivedBox.open=false;
+
+                    if(Number.isFinite(group.thicknessNm)){
+                        derivedBox.append(node('p',
+                            'Effective conducting thickness: '+
+                            fmt(group.thicknessNm)+' nm'
+                        ));
+                    }
+
+                    table(derivedBox,[
+                        'Parameter',
+                        'Calculated',
+                        'Measurement software',
+                        'Calculated 95% CI',
+                        'Software 95% CI'
+                    ],derivedRows);
+                }
+
+
+
+                const timeLabel=v=>
+                    Number.isFinite(v)
+                    ?new Date(v).toISOString()
+                        .slice(0,16).replace('T',' ')
+                    :'Unknown';
+
+                const provenance=node('p',
+                    'Measurement interval: '+
+                    timeLabel(group.start)+' — '+
+                    timeLabel(group.end)+
+                    ' · Instrument-local time'+
+                    ' · Raw folder: '+
+                    (group.directory||'(root)')+
+                    ' · Timestamps: '+
+                    group.known+'/'+group.total
+                );
+
+                provenance.style.cssText=
+                    'font-size:11px;opacity:.75;'+
+                    'overflow-wrap:anywhere;';
+
+                section.append(provenance);
+
+                if(group.temperatureCorrected)
+                    section.append(node('p',
+                        'Temperature assumed: 296 K '+
+                        '(not a measured temperature).'
+                    ));
+                else
+                    section.append(node('p',
+                        'Temperature source: '+
+                        [...new Set(group.files.map(d=>
+                            d.temperatureSource||'PT100 header'
+                        ))].join(', ')
+                    ));
 
                 const layout=node('div');
                 layout.style.cssText=
@@ -1490,40 +3701,57 @@
                 layout.append(graph,results);
                 section.append(layout);
 
-                const sheet=H.statistics(
-                    g.filter(d=>d.sheet)
-                     .map(d=>d.sheet.rs)
-                );
 
-                let fit=null;
-                let fitPoints=[];
-                let odd=false;
+                const {
+                    sheet,fit,fitPoints,odd,tr
+                }=group;
 
-                if(group.kind==='vdp'){
-                    fitPoints=H.oddPoints(g);
-                    fit=H.originFit(fitPoints);
-                    odd=true;
-                }else{
-                    // Sweep data retain a free intercept.
-                    // Do not impose a zero crossing on raw sweeps.
-                    fitPoints=raw;
-                    fit=Hall.fit(fitPoints,false,0.95);
-                }
 
-                const tr=H.transport(fit,sheet);
+                const bulk=
+                    Number.isFinite(group.thicknessNm)&&
+                    group.thicknessNm>0;
 
-                metric(results,'Sheet resistance',
+                const calc=group.calculated||{};
+
+                const scaledEstimate=(a,scale=1)=>
                     estimate(
-                        sheet?sheet.value/1000:null,
-                        Number.isFinite(sheet?.u)
-                            ?sheet.u/1000:null
-                    ),'kΩ/□');
+                        Number.isFinite(a?.value)
+                            ?a.value/scale:null,
+                        Number.isFinite(a?.u)
+                            ?a.u/scale:null
+                    );
 
-                metric(results,'Hall coefficient (2D)',
-                    estimate(fit?.slope,fit?.se),'Ω/T');
+                if(bulk){
+                    metric(results,'Resistivity',
+                        scaledEstimate(calc.resistivity,1e-6),
+                        '10⁻⁶ Ω cm');
 
-                metric(results,'Carrier concentration',
-                    estimate(tr?.n,tr?.un),'cm⁻²');
+                    metric(results,'Hall coefficient (3D)',
+                        scaledEstimate(calc.hall3d,1e-8),
+                        '10⁻⁸ m³/C');
+
+                    metric(results,'Carrier concentration',
+                        tr?.type==='Unresolved'
+                            ?'Unresolved'
+                            :scaledEstimate(calc.density3d,1e20),
+                        '10²⁰ cm⁻³');
+
+                }else{
+                    metric(results,'Sheet resistance',
+                        estimate(
+                            sheet?sheet.value/1000:null,
+                            Number.isFinite(sheet?.u)
+                                ?sheet.u/1000:null
+                        ),'kΩ/□');
+
+                    metric(results,'Hall coefficient (2D)',
+                        estimate(fit?.slope,fit?.se),'Ω/T');
+
+                    metric(results,'Carrier concentration',
+                        tr?.type==='Unresolved'
+                            ?'Unresolved'
+                            :estimate(tr?.n,tr?.un),'cm⁻²');
+                }
 
                 metric(results,'Mobility',
                     estimate(tr?.mu,tr?.umu),'cm²/(V s)');
@@ -1589,6 +3817,19 @@
                         y:raw.map(p=>p.y),
                         mode:'markers',
                         name:'Sweep data',
+                        meta:sweepKey(group.files[0]),
+                        customdata:raw.map(p=>{
+                            const matches=group.files[0].points
+                                .filter(q=>q.b===p.b&&q.y===p.y);
+
+                            const exact=matches.find(
+                                q=>q.line===p.line
+                            );
+
+                            return exact?exact.line:
+                                matches.length===1?
+                                    matches[0].line:null;
+                        }),
                         marker:{color:'#2869a6',size:5}
                     });
                 }
@@ -1598,7 +3839,25 @@
                         ...raw.map(p=>Math.abs(p.b))
                     );
 
-                    const x=[-bmax,bmax];
+                    const xmin=odd?-bmax:Math.min(...fitPoints.map(p=>p.b));
+                    const xmax=odd?bmax:Math.max(...fitPoints.map(p=>p.b));
+
+                    const x=odd?[xmin,xmax]:
+                        Array.from({length:101},(_,i)=>
+                            xmin+(xmax-xmin)*i/100
+                        );
+
+                    const n=fitPoints.length;
+                    const bm=fitPoints.reduce((a,p)=>a+p.b,0)/n;
+                    const sxx=fitPoints.reduce(
+                        (a,p)=>a+(p.b-bm)**2,0
+                    );
+
+                    const half=(fit.ci[1]-fit.ci[0])/2;
+
+                    const ciWidth=b=>half*Math.sqrt(
+                        sxx/n+(b-bm)**2
+                    );
                     const intercept=odd?0:fit.intercept;
 
                     traces.push({
@@ -1612,9 +3871,14 @@
                     for(let i=0;i<2;i++){
                         traces.push({
                             x,
-                            y:x.map(b=>intercept+fit.ci[i]*b),
+                            y:x.map(b=>odd
+                            ?intercept+fit.ci[i]*b
+                            :intercept+fit.slope*b+
+                                (i===0?-1:1)*ciWidth(b)
+                        ),
                             mode:'lines',
-                            name:'95% slope limits',
+                            name:odd?'95% slope limits':
+                                '95% confidence limits',
                             legendgroup:'slope-limits',
                             showlegend:i===0,
                             line:{
@@ -1626,12 +3890,29 @@
                     }
                 }
 
+                const hallPlotTraces=bulk
+                    ?hallScaleTraces(
+                        traces,
+                        1e-6/(group.thicknessNm*1e-7)
+                    )
+                    :traces;
+
                 await plot(
-                    graph,traces,
+                    graph,hallPlotTraces,
                     'Magnetic field (T)',
-                    'Hall resistance (Ω)',
-                    'Hall resistance'
+                    bulk
+                        ?'Hall resistivity (10⁻⁶ Ω cm)'
+                        :'Hall resistance (Ω)',
+                    bulk?'Hall resistivity':'Hall resistance'
                 );
+
+                if(bulk)
+                    graph.append(node('p',
+                        'Hall resistance converted using '+
+                        fmt(group.thicknessNm)+' nm. '+
+                        'Fit limits and point errors are '+
+                        'conditional on this thickness.'
+                    ));
 
                 if(token!==generation)return;
 
@@ -1687,8 +3968,9 @@
                         'Only independent positive-field pairs '+
                         'enter the fit. Mirrored points do not '+
                         'increase the degrees of freedom.':
-                        'Slope limits hold the fitted intercept fixed. '+
-                        'They are not a full confidence band.'
+                        'Pointwise 95% confidence interval of the fitted mean. '+
+                        'Includes intercept and slope covariance. '+
+                        'Assumes independent, homoscedastic residuals.'
                     ));
 
                     stats.append(node('p',
@@ -1752,10 +4034,191 @@
                     ));
                 }
 
-                const comparison=details(section,
-                    'Comparison with measurement software');
+
+                const comparison=node('div');
+                comparison.style.marginTop='18px';
+
+                comparison.append(node('h4',
+                    'Comparison of transport parameters'
+                ));
+
+                section.append(comparison);
+
+                const labels=bulk?{
+                    rs:'Resistivity (10⁻⁶ Ω cm)',
+                    hall:'Hall coefficient (10⁻⁸ m³/C)',
+                    density:'Carrier concentration (10²⁰ cm⁻³)',
+                    mobility:'Mobility (cm²/Vs)'
+                }:{
+                    rs:'Sheet resistance (kΩ/□)',
+                    hall:'Hall coefficient (Ω/T)',
+                    density:'Carrier concentration (10¹⁴ cm⁻²)',
+                    mobility:'Mobility (cm²/Vs)'
+                };
+
+                const scales=bulk?{
+                    rs:1e-6,
+                    hall:1e-8,
+                    density:1e20,
+                    mobility:1
+                }:{
+                    rs:1000,
+                    hall:1,
+                    density:1e14,
+                    mobility:1
+                };
+
+                const originalRows=H.comparison(
+                    fit,sheet,tr,g
+                );
+
+                const rows=originalRows.map(row=>{
+                    if(!bulk||row.key==='mobility')
+                        return row;
+
+                    const map={
+                        rs:'resistivity',
+                        hall:'hall3d',
+                        density:'density3d'
+                    };
+
+                    const factors={
+                        rs:group.thicknessNm*1e-7,
+                        hall:group.thicknessNm*1e-9,
+                        density:1/(group.thicknessNm*1e-7)
+                    };
+
+                    const key=map[row.key];
+                    const factor=factors[row.key];
+
+                    const calculated={
+                        ...group.calculated?.[key]
+                    };
+
+                    const software={
+                        ...row.software,
+                        ...group.software?.[key]
+                    };
+
+                    if(Number.isFinite(row.software.sd))
+                        software.sd=
+                            row.software.sd*Math.abs(factor);
+                    else
+                        software.sd=null;
+
+                    // SEM at fixed thickness, separate from
+                    // combined measurement/thickness uncertainty.
+                    software.sem=
+                        Number.isFinite(row.software.u)
+                            ?row.software.u*Math.abs(factor)
+                            :null;
+
+                    if(row.key==='density'&&
+                        tr?.type==='Unresolved'){
+                        calculated.value=null;
+                        calculated.u=null;
+                        calculated.ci=null;
+                    }
+
+                    return {
+                        ...row,
+                        calculated,
+                        software,
+                        deviation:Number.isFinite(
+                            calculated.value
+                        )&&Number.isFinite(
+                            software.value
+                        )&&software.value!==0
+                            ?100*(calculated.value-software.value)/
+                                Math.abs(software.value)
+                            :null
+                    };
+                });
+
+                function scaled(value,scale){
+                    return Number.isFinite(value)
+                        ?value/scale:null;
+                }
 
                 table(comparison,[
+                    'Parameter',
+                    'Recalculated',
+                    'File average',
+                    'Deviation'
+                ],rows.map(r=>{
+                    const scale=scales[r.key];
+
+                    return [
+                        labels[r.key],
+                        estimate(
+                            scaled(r.calculated.value,scale),
+                            scaled(r.calculated.u,scale)
+                        ),
+                        estimate(
+                            scaled(r.software.value,scale),
+                            scaled(r.software.u,scale)
+                        ),
+                        Number.isFinite(r.deviation)
+                            ?(r.deviation>0?'+':'')+
+                                r.deviation.toFixed(2)+' %'
+                            :'—'
+                    ];
+                }));
+
+                const comparisonTable=
+                    comparison.querySelector('tbody');
+
+                if(comparisonTable){
+                    for(const row of comparisonTable.rows){
+                        if(row.cells[1])
+                            row.cells[1].style.fontWeight='700';
+                    }
+                }
+
+                const explanation=node('p',
+                    'Both columns report standard uncertainties (1σ). '+
+                    'File averages use the standard error of the mean. '+
+                    (bulk
+                        ?'Thickness uncertainty is propagated separately; '+
+                         'confidence intervals and SEM are conditional '+
+                         'on fixed thickness.'
+                        :'')
+                );
+
+                explanation.style.cssText=
+                    'font-size:11px;opacity:.8';
+
+                comparison.append(explanation);
+
+                const softwareDetails=details(
+                    comparison,
+                    'Software statistics and individual results'
+                );
+
+                table(softwareDetails,[
+                    'Parameter','N','Mean','SD','SEM','95% CI'
+                ],rows.map(r=>{
+                    const scale=scales[r.key];
+                    const a=r.software;
+
+                    return [
+                        labels[r.key],
+                        (a.n||0)+' / '+a.totalFiles,
+                        fmt(scaled(a.value,scale)),
+                        fmt(scaled(a.sd,scale)),
+                        fmt(scaled(
+                            bulk&&r.key!=='mobility'
+                                ?a.sem:a.u,scale
+                        )),
+                        a.ci?ci(a.ci.map(v=>v/scale)):'—'
+                    ];
+                }));
+
+                softwareDetails.append(node('p',
+                    'Original instrument results (sheet quantities)'
+                ));
+
+                table(softwareDetails,[
                     'File','Rs (Ω/□)','Hall (Ω/T)',
                     'Density (cm⁻²)','Mobility (cm²/Vs)'
                 ],g.map(d=>[
@@ -1765,6 +4228,15 @@
                     fmt(d.software.density?.value),
                     fmt(d.software.mobility?.value)
                 ]));
+
+                softwareDetails.append(node('p',
+                    'Original instrument uncertainties are retained '+
+                    'but are not combined with the between-file SEM. '+
+                    'Both estimates originate from related measurements. '+
+                    'Their deviation is descriptive, not an independent '+
+                    'statistical significance test.'
+                ));
+
             }
         }
 
@@ -1792,7 +4264,11 @@
                 ['Measurement type',d.kind],
                 ['Current (µA)',fmt(d.current)],
                 ['Recorded PT100 temperature (K)',
+                    fmt(d.headerTemperature??d.temperature)],
+                ['Resolved temperature (K)',
                     fmt(d.temperature)],
+                ['Temperature source',
+                    d.temperatureSource||'PT100 header'],
                 ['Hall points',d.points.length]
             ]);
 
@@ -1815,6 +4291,159 @@
         );
 
         await draw();
+    }
+
+
+    async function renderElectricalTabs(
+        card,files,node,plotLibrary,thicknessContext={}
+    ){
+        const groups=HallSummary.measurementTabs(files);
+
+        const tabs=[
+            ['vdp','Van der Pauw'],
+            ['sweep','Hall sweep'],
+            ['iv','2-terminal'],
+            ['cv','C–V']
+        ];
+
+        if(groups.unknown.length)
+            tabs.push(['unknown','Unclassified']);
+
+        const navigation=node('div');
+
+        navigation.style.cssText=
+            'display:flex;flex-wrap:wrap;gap:4px;'+
+            'border-bottom:1px solid rgba(120,100,150,.25);'+
+            'margin-bottom:16px';
+
+        navigation.setAttribute('role','tablist');
+
+        const content=node('div');
+        const buttons=new Map();
+        const panels=new Map();
+
+        card.append(navigation,content);
+
+        let generation=0;
+
+        async function activate(key){
+            const token=++generation;
+
+            for(const [name,button] of buttons){
+                const active=name===key;
+
+                button.setAttribute(
+                    'aria-selected',String(active)
+                );
+
+                button.style.fontWeight=
+                    active?'700':'400';
+
+                button.style.borderBottom=
+                    active
+                    ?'3px solid #7860a5'
+                    :'3px solid transparent';
+            }
+
+            for(const [name,panel] of panels)
+                panel.hidden=name!==key;
+
+            let panel=panels.get(key);
+
+            if(!panel){
+                panel=node('div');
+                panel.setAttribute('role','tabpanel');
+                content.append(panel);
+                panels.set(key,panel);
+
+                const selected=groups[key];
+
+                if(!selected.length){
+                    panel.append(node('p',
+                        'No linked measurements available.'
+                    ));
+                    return;
+                }
+
+                if(key==='vdp'||key==='sweep'){
+                    try{
+                        await renderHall(
+                            panel,selected,node,plotLibrary,
+                            thicknessContext
+                        );
+                    }catch(error){
+                        panel.append(node('p',
+                            'Could not render measurements: '+
+                            error.message
+                        ));
+                    }
+                }else{
+                    panel.append(node('p',
+                        'Dedicated analysis is not implemented '+
+                        'for this measurement type yet.'
+                    ));
+
+                    for(const d of selected){
+                        const item=node('details');
+                        item.append(node('summary',d.name));
+
+                        if(d.url){
+                            const a=node('a','Open raw file');
+                            a.href=d.url;
+                            a.target='_blank';
+                            a.rel='noopener';
+                            item.append(a);
+                        }
+
+                        if(d.error)
+                            item.append(node('p',d.error));
+
+                        if(d.text)
+                            item.append(node('pre',d.text));
+
+                        panel.append(item);
+                    }
+                }
+            }
+
+            if(token!==generation||panel.hidden)return;
+
+            if(root.Plotly){
+                for(const target of
+                    panel.querySelectorAll('.dossier-plot')){
+                    if(target._fullLayout)
+                        root.Plotly.Plots.resize(target);
+                }
+            }
+        }
+
+        for(const [key,label] of tabs){
+            const count=groups[key].length;
+
+            const button=node('button',
+                label+' ('+count+')'
+            );
+
+            button.type='button';
+            button.setAttribute('role','tab');
+
+            button.style.cssText=
+                'padding:10px 14px;cursor:pointer;'+
+                'border-radius:4px 4px 0 0;';
+
+            button.onclick=()=>activate(key).catch(error=>
+                content.append(node('p',error.message))
+            );
+
+            buttons.set(key,button);
+            navigation.append(button);
+        }
+
+        const first=tabs.find(([key])=>
+            groups[key].length>0
+        );
+
+        await activate(first?first[0]:'vdp');
     }
 
     function mount({life,id,base,host,cache}) {
@@ -1913,6 +4542,134 @@
                 return;
             }
             const links=scoped().filter(x=>x.method===method);
+
+            if(method==='Hall'){
+                const card=node('article',null,'dossier-dataset');
+                panel.append(card);
+
+                card.append(node('h3',
+                    'Electrical characterization'
+                ));
+
+                const files=[];
+                const errors=[];
+                const byEntry=new Map();
+
+                // Preserve all explicit physical stage references.
+                for(const item of links){
+                    if(!byEntry.has(item.id))
+                        byEntry.set(item.id,[]);
+
+                    byEntry.get(item.id).push(item);
+                }
+
+                const sources=node('details');
+
+                sources.append(node('summary',
+                    'Linked NOMAD measurement entries'
+                ));
+
+                for(const [entryId,entryLinks] of byEntry){
+                    if(!panel.isConnected)return;
+
+                    try{
+                        const fields={
+                            m_def:'*',
+                            name:'*',
+                            lab_id:'*',
+                            datetime:'*',
+                            tags:'*',
+                            results:{name:'*'}
+                        };
+
+                        const [e]=await datasetData(
+                            entryId+':hall',
+                            ()=>archives(base,[entryId],fields)
+                        );
+
+                        if(!e)
+                            throw Error('Entry inaccessible');
+
+                        const source=node('div');
+                        source.append(
+                            node('span',nameOf(e)+' · '),
+                            linkFor(e)
+                        );
+
+                        sources.append(source);
+
+                        const loaded=await datasetData(
+                            'hall-raw:'+e.entry_id,
+                            ()=>HallFiles.load(base,e)
+                        );
+
+                        const stageIds=[...new Set(
+                            entryLinks
+                                .map(item=>item.stage)
+                                .filter(Boolean)
+                        )].sort();
+
+                        for(const d of loaded){
+                            files.push({
+                                ...d,
+                                entryId:e.entry_id,
+                                uploadId:e.upload_id,
+                                sourceEntry:nameOf(e),
+                                stageIds
+                            });
+                        }
+
+                        if(!loaded.length)
+                            errors.push(
+                                nameOf(e)+': no DAT files found'
+                            );
+
+                    }catch(error){
+                        errors.push(entryId+': '+error.message);
+                    }
+                }
+
+                if(!panel.isConnected)return;
+
+                if(errors.length){
+                    const warnings=node('details');
+                    warnings.append(node('summary',
+                        'Data loading warnings ('+
+                        errors.length+')'
+                    ));
+
+                    for(const error of errors)
+                        warnings.append(node('p',error));
+
+                    card.append(warnings);
+                }
+
+                const thicknessContext={
+                    sampleId:id,
+                    layers:[],
+                    error:null
+                };
+
+                try{
+                    thicknessContext.layers=await panelData(
+                        'layers:'+id,
+                        ()=>loadLayers(base,id)
+                    );
+                }catch(error){
+                    thicknessContext.error=error.message;
+                }
+
+                if(!panel.isConnected)return;
+
+                await renderElectricalTabs(
+                    card,files,node,plotLibrary,
+                    thicknessContext
+                );
+
+                card.append(sources);
+                return;
+            }
+
             for(const item of links) {
                 if(!panel.isConnected)return;
                 const card=node('article',null,'dossier-dataset');panel.append(card);
@@ -1924,15 +4681,6 @@
                     const [e]=await datasetData(item.id+':'+(method==='AFM'?'afm':method==='Hall'?'hall':'figures'),()=>archives(base,[item.id],fields));
                     if(!e)throw Error('Entry inaccessible');
                     card.append(node('h3',nameOf(e)),linkFor(e));
-                    if(method==='Hall'){
-                        const files=await datasetData(
-                            'hall-raw:'+e.entry_id,
-                            ()=>HallFiles.load(base,e)
-                        );
-                        if(card.isConnected)
-                            await renderHall(card,files,node,plotLibrary);
-                        if(files.length)continue;
-                    }
                     if(method==='AFM')for(const r of e.data.results||[]) {
                         const file=r.image||r.crop_image;
                         if(file)await showAfmImage(card,e,r);
@@ -1966,5 +4714,5 @@
         renderMenu();open('Overview');
         panelData('discover:'+id,()=>discover(base,life,id)).then(data=>{if(!alive())return;catalog=data;loading=false;status.textContent=data.issues.length?data.issues.join(' · '):'Linked data discovered. Select one or more methods.';renderMenu();}).catch(e=>{if(alive()){loading=false;status.textContent=e.message;renderMenu();}});
     }
-    return {Hall,HallFiles,HallSummary,growthGroups,layerSummary,loadLayers,renderLayerTable,openDossierPanel,closeDossierPanel,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,history,createCatalog,xrdFigureRows,xrdLayout,rsmKind,compactMapLayout,compactMapTraces,rawImageUrl,afmPreviewFile,loadFltPreview,afmPlot,mount};
+    return {Hall,HallFiles,HallSummary,hallDisplayScale,hallScaleTraces,hallGraphQuantity,hallThicknessParameters,hallThicknessOptions,growthGroups,layerSummary,loadLayers,renderLayerTable,openDossierPanel,closeDossierPanel,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,history,createCatalog,xrdFigureRows,xrdLayout,rsmKind,compactMapLayout,compactMapTraces,rawImageUrl,afmPreviewFile,loadFltPreview,afmPlot,mount};
 });
