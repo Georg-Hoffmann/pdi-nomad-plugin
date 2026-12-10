@@ -25,7 +25,10 @@ class AfmPreviewTest(unittest.TestCase):
         payload = header.ljust(256, b'\x00') + b'\x00' * 16
         channel = SimpleNamespace(
             data=np.array([[1e-9, 2e-9], [np.nan, 3e-9]]),
-            xreal=2e-6, yreal=4e-6, si_unit_xy='m', si_unit_z='m',
+            xreal=2e-6,
+            yreal=4e-6,
+            si_unit_xy='m',
+            si_unit_z='m',
         )
 
         def load(path, timeout):
@@ -50,24 +53,28 @@ class AfmPreviewTest(unittest.TestCase):
 
     def test_first_order_line_flatten_preserves_non_linear_features(self):
         x = np.arange(5, dtype=float)
-        features = np.array([1., -2., 2., -2., 1.])
-        original = np.vstack([100 + 7*x + features, -30 - 2*x + features])
+        features = np.array([1.0, -2.0, 2.0, -2.0, 1.0])
+        original = np.vstack([100 + 7 * x + features, -30 - 2 * x + features])
         copy = original.copy()
         corrected = preview.first_order_flatten(original)
         np.testing.assert_allclose(
             corrected, np.vstack([features, features]), atol=1e-12
         )
         np.testing.assert_array_equal(original, copy)
-        missing = np.array([[np.nan, 2., 5., 8., np.nan],
-                            [np.nan, np.nan, np.nan, np.nan, np.nan]])
+        missing = np.array(
+            [[np.nan, 2.0, 5.0, 8.0, np.nan], [np.nan, np.nan, np.nan, np.nan, np.nan]]
+        )
         corrected = preview.first_order_flatten(missing)
         np.testing.assert_allclose(corrected[0, 1:4], 0, atol=1e-12)
         np.testing.assert_array_equal(np.isnan(corrected), np.isnan(missing))
 
     def test_subsampling_and_unknown_units(self):
         channel = SimpleNamespace(
-            data=np.ones((600, 800)), xreal=2, yreal=3,
-            si_unit_xy='V', si_unit_z='A',
+            data=np.ones((600, 800)),
+            xreal=2,
+            yreal=3,
+            si_unit_xy='V',
+            si_unit_z='A',
         )
         result = preview.channel_preview('Signal', channel)
         self.assertEqual(result['stride'], 2)

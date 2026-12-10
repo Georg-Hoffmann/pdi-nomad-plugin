@@ -20,7 +20,9 @@ app = FastAPI()
 
 def dashboard_config_script():
     api = config.services.api_base_path.rstrip('/') + '/api/v1'
-    gui_version = 2 if int(version('nomad-lab').split('.')[0]) >= NOMAD_GUI_V2_MAJOR else 1
+    gui_version = (
+        2 if int(version('nomad-lab').split('.')[0]) >= NOMAD_GUI_V2_MAJOR else 1
+    )
     return (
         '<script>window.NOMAD_API_BASE = '
         + json.dumps(api)

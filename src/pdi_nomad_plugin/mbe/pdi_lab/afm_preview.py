@@ -28,7 +28,9 @@ def validate_flt(payload):
         values[k] for k in (b'ResolutionX', b'ResolutionY', b'DataOffset')
     )
     if (
-        not nx or not ny or nx * ny > MAX_PIXELS
+        not nx
+        or not ny
+        or nx * ny > MAX_PIXELS
         or offset < len(header[0]) + len(b'\r\n[Data]\r\n')
         or offset + 4 * nx * ny != len(payload)
     ):
@@ -50,10 +52,10 @@ def first_order_flatten(source):
     sz = values.sum(axis=1)
     sxz = values @ x
     denom = count * sxx - sx * sx
-    slope = np.divide(count * sxz - sx * sz, denom,
-                      out=np.zeros_like(sz), where=denom > 0)
-    offset = np.divide(sz - slope * sx, count,
-                       out=np.zeros_like(sz), where=count > 0)
+    slope = np.divide(
+        count * sxz - sx * sz, denom, out=np.zeros_like(sz), where=denom > 0
+    )
+    offset = np.divide(sz - slope * sx, count, out=np.zeros_like(sz), where=count > 0)
     return np.where(valid, source - offset[:, None] - slope[:, None] * x, np.nan)
 
 
