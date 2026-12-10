@@ -87,13 +87,18 @@ async def index():
     )
     for filename, path in (
         ('app.js', STATIC_DIR / 'app.js'),
-        ('sample_lifecycle.js', BASE_DIR.parent / 'pdi_lab' / 'static' / 'sample_lifecycle.js'),
+        (
+            'sample_lifecycle.js',
+            BASE_DIR.parent / 'pdi_lab' / 'static' / 'sample_lifecycle.js',
+        ),
     ):
         marker = f'<script src="static/{filename}"></script>'
         fingerprint = sha256(path.read_bytes()).hexdigest()[:16]
         if html.count(marker) != 1:
             raise RuntimeError(f'Dashboard script marker missing: {filename}')
-        html = html.replace(marker, f'<script src="static/{filename}?v={fingerprint}"></script>')
+        html = html.replace(
+            marker, f'<script src="static/{filename}?v={fingerprint}"></script>'
+        )
     return HTMLResponse(html, headers={'Cache-Control': 'no-store'})
 
 

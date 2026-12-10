@@ -6,22 +6,27 @@ from tempfile import TemporaryDirectory
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_PIXELS = 4_000_000
+FLT_HEADER_PARTS = 2
+MAX_HEADER_INTEGER_DIGITS = 9
+AFM_DIMENSIONS = 2
 
 
 def validate_flt(payload):
     # Reject other formats and unreasonable dimensions before calling Gwyddion.
     header = bytes(payload[:65536]).split(b'\r\n[Data]\r\n', 1)
-    if len(header) != 2 or not header[0].startswith(
+    if len(header) != FLT_HEADER_PARTS or not header[0].startswith(
         b'[Data Version]\r\nProgram=SPMLab\r\n'
     ):
         raise ValueError('Expected an SPMLab FLT file')
     values = {}
     for key in (b'ResolutionX', b'ResolutionY', b'DataOffset'):
         matches = re.findall(rb'(?m)^' + key + rb'=[ \t]*(\d+)[ \t]*\r?$', header[0])
-        if len(matches) != 1 or len(matches[0]) > 9:
+        if len(matches) != 1 or len(matches[0]) > MAX_HEADER_INTEGER_DIGITS:
             raise ValueError('Missing or ambiguous FLT dimensions/offset')
         values[key] = int(matches[0])
-    nx, ny, offset = (values[k] for k in (b'ResolutionX', b'ResolutionY', b'DataOffset'))
+    nx, ny, offset = (
+        values[k] for k in (b'ResolutionX', b'ResolutionY', b'DataOffset')
+    )
     if (
         not nx or not ny or nx * ny > MAX_PIXELS
         or offset < len(header[0]) + len(b'\r\n[Data]\r\n')
@@ -56,7 +61,7 @@ def channel_preview(name, channel):
     import numpy as np
 
     source = np.asarray(channel.data)
-    if source.ndim != 2 or not source.size or source.size > MAX_PIXELS:
+    if source.ndim != AFM_DIMENSIONS or not source.size or source.size > MAX_PIXELS:
         raise ValueError('Unsupported AFM image dimensions')
     ny, nx = source.shape
     xreal, yreal = float(channel.xreal), float(channel.yreal)

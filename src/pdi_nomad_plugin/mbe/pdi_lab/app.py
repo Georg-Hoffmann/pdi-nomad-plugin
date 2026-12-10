@@ -6,8 +6,10 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from starlette.concurrency import run_in_threadpool
 from nomad.config import config
+from starlette.concurrency import run_in_threadpool
+
+NOMAD_GUI_V2_MAJOR = 2
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATE_DIR = BASE_DIR / 'templates'
@@ -18,7 +20,7 @@ app = FastAPI()
 
 def dashboard_config_script():
     api = config.services.api_base_path.rstrip('/') + '/api/v1'
-    gui_version = 2 if int(version('nomad-lab').split('.')[0]) >= 2 else 1
+    gui_version = 2 if int(version('nomad-lab').split('.')[0]) >= NOMAD_GUI_V2_MAJOR else 1
     return (
         '<script>window.NOMAD_API_BASE = '
         + json.dumps(api)

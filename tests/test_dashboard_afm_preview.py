@@ -1,13 +1,16 @@
 """Dashboard display tests without a live NOMAD or Gwyddion instance."""
 
 import importlib.util
+import unittest
 from pathlib import Path
 from types import SimpleNamespace
-import unittest
 
 import numpy as np
 
-path = Path(__file__).resolve().parents[1] / 'src/pdi_nomad_plugin/mbe/pdi_lab/afm_preview.py'
+path = (
+    Path(__file__).resolve().parents[1]
+    / 'src/pdi_nomad_plugin/mbe/pdi_lab/afm_preview.py'
+)
 spec = importlib.util.spec_from_file_location('dashboard_afm_preview', path)
 preview = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(preview)
@@ -51,7 +54,9 @@ class AfmPreviewTest(unittest.TestCase):
         original = np.vstack([100 + 7*x + features, -30 - 2*x + features])
         copy = original.copy()
         corrected = preview.first_order_flatten(original)
-        np.testing.assert_allclose(corrected, np.vstack([features, features]), atol=1e-12)
+        np.testing.assert_allclose(
+            corrected, np.vstack([features, features]), atol=1e-12
+        )
         np.testing.assert_array_equal(original, copy)
         missing = np.array([[np.nan, 2., 5., 8., np.nan],
                             [np.nan, np.nan, np.nan, np.nan, np.nan]])
