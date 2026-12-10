@@ -184,6 +184,532 @@
             scope:'Run '+growth.run+' · centre A'+(growth.centerInLineage?
                 ' · sample lineage':' · run context only, not this sample')};
     }
+    // RHEED timeline, read-only. No schema or parser changes.
+    const RheedTimeline=(()=>{
+        const iso=t=>new Date(t).toISOString();
+        function absolute(value){
+            if(typeof value!=='string'||!/[zZ]|[+-]\d\d:\d\d$/.test(value))return null;
+            const t=Date.parse(value);
+            return Number.isFinite(t)?t:null;
+        }
+        function externalVideoUrl(value){
+            if(typeof value!=='string'||/\s/.test(value))return null;
+            try {
+                const u=new URL(value);
+                if(!['http:','https:'].includes(u.protocol)||!u.hostname||
+                    u.username||u.password||u.hostname==='example.invalid')return null;
+                return u.href;
+            }catch{return null;}
+        }
+        function durationFromNotes(notes){
+            const values=[...String(notes||'').matchAll(/(?:^|[^\w])(?:video_)?duration_s\s*=\s*(\d+(?:\.\d+)?)(?![\w.])/g)].map(m=>Number(m[1]));
+            return values.length&&values.every(v=>Number.isFinite(v)&&Math.abs(v-values[0])<=.001)?values[0]:null;
+        }
+        function event(r,entry,index){
+            const video=r.result_type==='video'||/\.dst$/i.test(r.name||'');
+            const image=r.result_type==='image'||!!r.images;
+            if(!video&&!image)return null;
+            const start=absolute(video?(r.start_time||r.datetime):r.datetime);
+            if(start===null)return null;
+            const duration=video?durationFromNotes(r.notes):null;
+            let end=video?(duration!==null?start+duration*1000:absolute(r.end_time)):null;
+            if(video&&end===null){
+                const step=Number(r.frame_interval_s), n=Number(r.number_of_frames);
+                if(step>0&&Number.isInteger(n)&&n>0)end=start+(n-1)*step*1000;
+            }
+            if(end!==null&&(!Number.isFinite(end)||end<start||end>8640000000000000))end=null;
+            return {key:entry.entry_id+':'+index,entry,index,video,start,end,
+                name:r.name||r.images||'RHEED',sample:r.sample?.sample_id||'',videoLink:externalVideoUrl(r.video_link),durationSource:duration!==null?'CSV duration':null};
+        }
+        function wall(value){
+            if(typeof value!=='string')return null;
+            const m=value.match(/^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d)?)(\.\d+)?(?:Z|[+-]\d\d:\d\d)?$/i);
+            if(!m)return null;
+            const n=Date.parse(m[1]+'T'+m[2]+(m[3]||'')+'Z');
+            return Number.isFinite(n)?n:null;
+        }
+        function berlin(t){
+            const fmt=new Intl.DateTimeFormat('sv-SE',{
+                timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',
+                day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',
+                fractionalSecondDigits:3,hourCycle:'h23'
+            });
+            return wall(fmt.format(t).replace(',','.'));
+        }
+        function localLabel(t){
+            return new Intl.DateTimeFormat('sv-SE',{
+                timeZone:'Europe/Berlin',year:'numeric',
+                month:'2-digit',day:'2-digit',hour:'2-digit',
+                minute:'2-digit',second:'2-digit',
+                timeZoneName:'shortOffset'
+            }).format(t)+' (Berlin)';
+        }
+        function localAxis(lo,hi){
+            const a=berlin(lo),b=berlin(hi);
+            if(a-lo!==b-hi||hi-lo>86400000||
+                berlin(lo-3600000)===a||berlin(lo+3600000)===a||
+                berlin(hi-3600000)===b||berlin(hi+3600000)===b)
+                return {lo,hi,map:t=>t,label:'Timestamp (UTC)'};
+            return {lo:a,hi:b,map:berlin,
+                label:'Timestamp (Europe/Berlin)'};
+        }
+        function axis(traces,mode){
+            let lo=Infinity,hi=-Infinity,offset=null,naive=false,aware=false;
+            for(const trace of traces){
+                if(trace.meta==='pdi-rheed'||(trace.xaxis&&trace.xaxis!=='x'))continue;
+                for(const x of (Array.isArray(trace.x)?trace.x:[])){
+                    const w=wall(x);
+                    if(w===null)continue;
+                    const a=mode==='epic'?null:absolute(x);
+                    if(a===null)naive=true;
+                    else{
+                        aware=true;
+                        const off=w-a;
+                        if(offset!==null&&off!==offset)return null;
+                        offset=off;
+                    }
+                    lo=Math.min(lo,w);hi=Math.max(hi,w);
+                }
+            }
+            if(!(hi>lo)||aware&&naive)return null;
+            if(aware)return {lo,hi,map:t=>t+offset};
+            if(mode==='utc')return {lo,hi,map:t=>t};
+            if(mode==='berlin'||mode==='epic')return {lo,hi,map:t=>{
+                const w=berlin(t);
+                // Ambiguous autumn clock hour cannot be located uniquely.
+                if(berlin(t-3600000)===w||berlin(t+3600000)===w)return NaN;
+                return w;
+            }};
+            return null;
+        }
+        function groups(events){
+            const g=new Map();
+            for(const e of events){
+                const key=e.video?e.key:'image:'+e.start;
+                if(!g.has(key))g.set(key,{key,start:e.start,end:e.end,video:e.video,events:[]});
+                g.get(key).events.push(e);
+            }
+            return [...g.values()].sort((a,b)=>a.start-b.start);
+        }
+        function thumbnailSlots(groups,pixel,left,right,spacing=70){
+            const out=[];
+            let last=-Infinity;
+            const candidates=groups.filter(g=>!g.video)
+                .map(g=>({g,x:pixel(g.start)}))
+                .filter(p=>Number.isFinite(p.x)&&p.x>=left&&p.x<=right)
+                .sort((a,b)=>a.x-b.x);
+            for(const p of candidates){
+                if(p.x-last<spacing)continue;
+                out.push(p);last=p.x;
+                if(out.length>=24)break;
+            }
+            return out;
+        }
+        function videoSlots(groups,pixel,min,max){
+            const result=[];
+            for(const g of groups.filter(g=>g.video)){
+                const a=pixel(g.start),b=g.end===null?a:pixel(g.end);
+                if(!Number.isFinite(a)||!Number.isFinite(b))continue;
+                const left=Math.max(min,Math.min(a,b)-(a===b?3:0));
+                const right=Math.min(max,Math.max(a,b)+(a===b?3:0));
+                if(right<=left)continue;
+                result.push({g,left,width:right-left});
+            }
+            return result;
+        }
+        function traces(groups,axis,yaxis='y'){
+            const out=[], x=[],y=[],customdata=[],hovertext=[];
+            for(const g of groups){
+                const a=axis.map(g.start), b=g.end===null?null:axis.map(g.end);
+                if(!Number.isFinite(a)||b!==null&&!Number.isFinite(b))continue;
+                if(g.video&&b!==null&&b>a){
+                    const left=Math.max(a,axis.lo),right=Math.min(b,axis.hi);
+                    if(right<left)continue;
+                    out.push({type:'scatter',mode:'lines+markers',name:'RHEED video',
+                        meta:'pdi-rheed',showlegend:false,yaxis,
+                        x:[left,(left+right)/2,right].map(t=>iso(t).slice(0,-1)),
+                        y:[0.78,0.78,0.78],line:{color:'#20583d',width:5},
+                        marker:{size:7,color:'#20583d'},
+                        customdata:[g.key,g.key,g.key].map(k=>['pdi-rheed',k]),
+                        text:g.events[0].name+' · '+((g.end-g.start)/1000).toFixed(3).replace(/\.?0+$/,'')+' s',hovertemplate:'%{text}<extra>RHEED video</extra>'});
+                }else if(a>=axis.lo&&a<=axis.hi){
+                    x.push(iso(a).slice(0,-1));y.push(0.94);
+                    customdata.push(['pdi-rheed',g.key]);
+                    hovertext.push(g.video?(g.end===null?'Video start (duration unknown)':'Video · 0 s'):
+                        g.events.length+' RHEED image(s) · '+localLabel(g.start));
+                }
+            }
+            if(x.length)out.push({type:'scatter',mode:'markers',name:'RHEED acquisitions',
+                meta:'pdi-rheed',showlegend:false,yaxis,x,y,customdata,hovertext,
+                marker:{symbol:'triangle-down',size:11,color:'#854ca5',line:{color:'#fff',width:1}},
+                hovertemplate:'%{hovertext}<extra>RHEED</extra>'});
+            return out;
+        }
+        return {videoSlots,localLabel,localAxis,absolute,event,wall,berlin,axis,groups,traces,externalVideoUrl,durationFromNotes,thumbnailSlots};
+    })();
+
+    async function addRheedGrowthTimeline(card,item,life,catalog,visibleLinks,base,archives,datasetData,plotLibrary,node){
+        let exp=(life.experiments||[]).filter(e=>e.entry_id===item.id||
+            refId(e.data?.growth_run_logfiles)===item.id);
+        if(!exp.length&&item.run)exp=(life.experiments||[]).filter(e=>e.data?.lab_id===item.run);
+        if(exp.length!==1)return;
+        const experiment=exp[0], outputs=new Set((experiment.data.samples||[]).map(refId).filter(Boolean));
+        const links=visibleLinks.filter(x=>x.method==='RHEED'&&x.rheedResults&&
+            outputs.has(x.stage)&&(item.stageIds||[]).includes(x.stage));
+        if(!links.length)return;
+        const section=node('section',null,'dossier-dataset');
+        section.style.minWidth='0';
+        section.append(node('h3','RHEED acquisition timeline'));
+        const status=node('p','Loading timestamps…');section.append(status);card.append(section);
+        const events=[],issues=[];
+        const recordingIds=new Set();
+        for(const link of links){
+            if(link.rheedExperiment&&link.rheedExperiment!==experiment.entry_id)continue;
+            for(const r of link.rheedVideos||[]){
+                if(recordingIds.has(r.recording_id))continue;
+                const ev=RheedTimeline.event(r,{entry_id:link.id},'h5:'+r.recording_id);
+                if(ev){
+                    recordingIds.add(r.recording_id);
+                    events.push({...ev,key:'h5:'+r.recording_id,durationSource:'HDF5',
+                        numberOfFrames:r.number_of_frames,exposureMin:r.exposure_min_us,
+                        exposureMax:r.exposure_max_us});
+                }
+            }
+        }
+        for(const entryId of new Set(links.filter(l=>!l.rheedVideoOnly).map(l=>l.id))){
+            try{
+                const [e]=await datasetData(entryId+':rheed-timeline-meta',()=>archives(base,[entryId],{
+                    name:'*',data_file:'*',mbe_experiment_ref:'*',
+                    results:{name:'*',result_type:'*',datetime:'*',start_time:'*',
+                        end_time:'*',notes:'*',frame_interval_s:'*',number_of_frames:'*',images:'*',video_link:'*',
+                        sample:{sample_id:'*',sample_reference:'*'}}
+                }));
+                if(!e)throw Error('Entry inaccessible');
+                // The MBE reference must match if present; never match siblings.
+                const linked=refId(e.data.mbe_experiment_ref);
+                if(linked!==experiment.entry_id){
+                    issues.push('No matching explicit MBE reference for '+nameOf(e));
+                    continue;
+                }
+                (e.data.results||[]).forEach((r,index)=>{
+                    const stage=rheedStage(life,catalog.stages,r);
+                    if(!stage||!links.some(l=>l.id===entryId&&l.stage===stage.id))return;
+                    const ev=RheedTimeline.event(r,e,index);
+                    if(ev)events.push(ev);
+                    else issues.push('No usable timestamp: '+(r.name||index));
+                });
+            }catch(error){issues.push(error.message);}
+        }
+        if(!section.isConnected)return;
+        let windowStart=null,windowEnd=null;
+        try{
+            const [e]=await datasetData(experiment.entry_id+':rheed-growth-time',()=>archives(base,[experiment.entry_id],{start_time:'*',end_time:'*'}));
+            windowStart=RheedTimeline.absolute(e?.data?.start_time);
+            windowEnd=RheedTimeline.absolute(e?.data?.end_time);
+            if(windowStart!==null&&windowEnd!==null&&windowEnd<=windowStart){windowStart=null;windowEnd=null;}
+        }catch(error){issues.push('Growth interval unavailable: '+error.message);}
+        const within=events.filter(e=>(windowStart===null||(e.end??e.start)>=windowStart)&&
+            (windowEnd===null||e.start<=windowEnd));
+        const groups=RheedTimeline.groups(within);
+        const byKey=new Map(groups.map(g=>[g.key,g]));
+        status.textContent=within.length+' acquisition records · '+groups.length+' time markers · '+
+            (windowStart!==null&&windowEnd!==null?
+                (events.length-within.length)+' outside growth interval. ':
+                'Growth interval incomplete; timeline extent is based on available timestamps. ')+
+            'Local time: Europe/Berlin. Archive timestamps unchanged.';
+        for(const issue of issues)section.append(node('p',issue));
+        if(!groups.length)return;
+        const oldPlots=[...card.querySelectorAll('.js-plotly-plot')].filter(g=>!section.contains(g));
+        const plotly=await plotLibrary();
+        const controls=node('div');controls.style.display='flex';controls.style.flexWrap='wrap';controls.style.gap='8px';
+        controls.append(node('span','MBE plot time basis:'));
+        const mode=node('select');
+        for(const [v,label] of [['epic','EPIC local clock (Europe/Berlin)'],['off','Use explicit offsets only'],['utc','UTC'],['berlin','Europe/Berlin (instrument local)']]){
+            const opt=node('option',label);opt.value=v;mode.append(opt);
+        }
+        controls.append(mode);
+        const thumbToggle=node('input');thumbToggle.type='checkbox';thumbToggle.checked=true;
+        const thumbLabel=node('label');thumbLabel.append(thumbToggle,node('span',' RHEED thumbnails'));
+        controls.append(thumbLabel);section.append(controls);
+        section.append(node('p','Purple flags: images / unknown-duration video start. Dark-green bars: recorded video interval. Click to inspect.'));
+        const thumbArea=node('div');section.append(thumbArea);
+        const graph=node('div');graph.style.width='100%';graph.style.height='185px';section.insertBefore(graph,thumbArea);
+        function dataCanvas(trace,maxWidth){
+            const z=trace?.z;
+            if(!Array.isArray(z)||!Array.isArray(z[0])||!z[0].length)return null;
+            const h=z.length,w=z[0].length;
+            if(h*w>4000000||!z.every(row=>Array.isArray(row)&&row.length===w))return null;
+            const rgb=Array.isArray(z[0][0]);
+            let min=Infinity,max=-Infinity;
+            if(!rgb)for(const row of z)for(const p of row)if(Number.isFinite(p)){min=Math.min(min,p);max=Math.max(max,p);}
+            const canvas=node('canvas');canvas.width=w;canvas.height=h;
+            canvas.style.maxWidth=maxWidth;canvas.style.width='100%';canvas.style.height='auto';
+            const ctx=canvas.getContext('2d');if(!ctx)return null;
+            const img=ctx.createImageData(w,h);
+            for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+                const v=z[j][i],k=4*(j*w+i);
+                if(rgb){img.data[k]=v?.[0]??0;img.data[k+1]=v?.[1]??0;img.data[k+2]=v?.[2]??0;}
+                else{
+                    const n=Number.isFinite(v)?(max>min?255*(v-min)/(max-min):128):0;
+                    img.data[k]=img.data[k+1]=img.data[k+2]=n;
+                }
+                img.data[k+3]=255;
+            }
+            ctx.putImageData(img,0,0);return canvas;
+        }
+        const dialog=node('dialog');
+        Object.assign(dialog.style,{maxWidth:'min(94vw,1100px)',maxHeight:'90vh',overflow:'auto',padding:'16px',border:'1px solid #aaa',borderRadius:'8px'});
+        section.append(dialog);
+        let selection=0;
+        async function openGroup(key){
+            const group=byKey.get(key);if(!group)return;
+            const serial=++selection;
+            dialog.replaceChildren();
+            const close=node('button','Close');close.onclick=()=>dialog.close();dialog.append(close);
+            dialog.append(node('h3',RheedTimeline.localLabel(group.start)));
+            if(!dialog.open)dialog.showModal();
+            const body=node('div');dialog.append(body);
+            const thumbnails=node('div');Object.assign(thumbnails.style,{display:'flex',flexWrap:'wrap',gap:'8px'});body.append(thumbnails);
+            const big=node('div');body.append(big);
+            for(const ev of group.events){
+                if(serial!==selection||!dialog.open)return;
+                if(ev.video){
+                    if(ev.numberOfFrames)big.append(node('p','Frames: '+ev.numberOfFrames));
+                    if(ev.exposureMin&&ev.exposureMax)
+                        big.append(node('p','Exposure: '+ev.exposureMin+' – '+ev.exposureMax+' µs'));
+                    big.append(node('p',ev.name),node('p',ev.end===null?'End time unknown':RheedTimeline.localLabel(ev.end)));
+                    if(ev.end!==null)big.append(node('p','Duration: '+((ev.end-ev.start)/1000).toFixed(3)+' s'+(ev.durationSource?' · '+ev.durationSource:'')));
+                    if(ev.videoLink){
+                        const a=node('a','Open external video ↗');a.href=ev.videoLink;
+                        a.target='_blank';a.rel='noopener noreferrer';big.append(a);
+                    }else big.append(node('p','External video link pending (placeholder). No video stored in NOMAD.'));
+                    continue;
+                }
+                try{
+                    const [e]=await datasetData(ev.entry.entry_id+':rheed',()=>archives(base,[ev.entry.entry_id],{m_def:'*',name:'*',lab_id:'*',results:'*'}));
+                    if(serial!==selection||!dialog.open)return;
+                    const r=e?.data?.results?.[ev.index];
+                    if(!r||RheedTimeline.absolute(r.datetime)!==ev.start||!r.images)throw Error('Result changed; refresh NOMAD.');
+                    const stage=rheedStage(life,catalog.stages,r);
+                    if(!stage||!links.some(l=>l.id===ev.entry.entry_id&&l.stage===stage.id))throw Error('Sample changed; refresh NOMAD.');
+                    const trace=r.figures?.[0]?.figure?.data?.[0];
+                    const pick=node('button');pick.style.maxWidth='155px';pick.title=ev.name;
+                    const small=dataCanvas(trace,'145px');if(small)pick.append(small);
+                    pick.append(node('span',String(ev.name).split('/').pop()));
+                    pick.style.overflowWrap='anywhere';thumbnails.append(pick);
+                    const show=()=>{
+                        big.replaceChildren(node('h4',ev.name));
+                        const preview=dataCanvas(trace,'920px');
+                        if(preview)big.append(preview,node('p','Archive preview; scalar intensity displayed with per-image grayscale contrast.'));
+                        else big.append(node('p','No supported preview.'));
+                        const url=rawImageUrl(base,e,r.images);
+                        if(url){const a=node('a','Open original');a.href=url;a.target='_blank';a.rel='noopener';big.append(a);}
+                    };
+                    pick.onclick=show;if(!big.childNodes.length)show();
+                }catch(error){big.append(node('p',ev.name+': '+error.message));}
+            }
+        }
+        const railPaints=new Map(), railStates=new Map(), previews=new Map();
+        async function previewFor(g){
+            if(previews.has(g.key))return previews.get(g.key);
+            const work=(async()=>{
+                const items=[...g.events].sort((a,b)=>
+                    Number(/andre_col\.(?:tif|tiff)$/i.test(b.name))-
+                    Number(/andre_col\.(?:tif|tiff)$/i.test(a.name)));
+                for(const ev of items){
+                    try{
+                        const [e]=await datasetData(ev.entry.entry_id+':rheed',()=>archives(base,[ev.entry.entry_id],{m_def:'*',name:'*',lab_id:'*',results:'*'}));
+                        const r=e?.data?.results?.[ev.index];
+                        if(!r||!r.images||RheedTimeline.absolute(r.datetime)!==ev.start)continue;
+                        const stage=rheedStage(life,catalog.stages,r);
+                        if(!stage||!links.some(l=>l.id===ev.entry.entry_id&&l.stage===stage.id))continue;
+                        const c=dataCanvas(r.figures?.[0]?.figure?.data?.[0],'100px');
+                        if(!c)continue;
+                        const small=node('canvas');
+                        const scale=Math.min(1,100/c.width,64/c.height);
+                        small.width=Math.max(1,Math.round(c.width*scale));
+                        small.height=Math.max(1,Math.round(c.height*scale));
+                        small.getContext('2d').drawImage(c,0,0,small.width,small.height);
+                        return small.toDataURL('image/png');
+                    }catch(error){}
+                }
+                return null;
+            })();
+            previews.set(g.key,work);return work;
+        }
+        function thumbnailRail(gd,a){
+            let st=railStates.get(gd);
+            if(!st){
+                const rail=node('div');
+                Object.assign(rail.style,{position:'relative',width:'100%',height:'58px',
+                    display:'none',overflow:'hidden',boxSizing:'border-box'});
+                rail.className='rheed-thumbnail-rail';
+                gd.before(rail);
+                st={rail,a:null,version:0};
+                railStates.set(gd,st);
+                const paint=()=>{
+                    const version=++st.version;
+                    const x=gd._fullLayout?.xaxis;
+                    rail.replaceChildren();
+                    if(!st.a||!gd.isConnected||!x||
+                       typeof x.d2p!=='function'||!Number.isFinite(x._length)){
+                        rail.style.display='none';return;
+                    }
+                    const pixel=t=>{
+                        const mapped=st.a.map(t);
+                        if(!Number.isFinite(mapped))return NaN;
+                        return x._offset+x.d2p(new Date(mapped).toISOString().slice(0,-1));
+                    };
+                    const slots=thumbToggle.checked?
+                        RheedTimeline.thumbnailSlots(groups,pixel,x._offset,x._offset+x._length):[];
+                    const vids=RheedTimeline.videoSlots(groups,pixel,x._offset,x._offset+x._length);
+                    const top=slots.length?58:0;
+                    const ends=[];
+                    for(const v of vids.sort((a,b)=>a.left-b.left)){
+                        let lane=ends.findIndex(end=>end<=v.left);
+                        if(lane<0)lane=ends.length;
+                        ends[lane]=v.left+v.width;
+                        const bar=node('button');
+                        bar.type='button';
+                        bar.title='RHEED video · '+RheedTimeline.localLabel(v.g.start)+
+                            (v.g.end===null?' (duration unknown)':' – '+RheedTimeline.localLabel(v.g.end));
+                        bar.setAttribute('aria-label',bar.title);
+                        Object.assign(bar.style,{
+                            position:'absolute',left:v.left+'px',width:v.width+'px',
+                            top:(top+4+lane*15)+'px',height:'9px',minWidth:'0',
+                            padding:'0',border:'none',borderRadius:'3px',
+                            background:'#20583d',cursor:'pointer'
+                        });
+                        bar.onclick=()=>openGroup(v.g.key).catch(error=>{status.textContent=error.message;});
+                        rail.append(bar);
+                    }
+                    rail.style.height=(top+(ends.length?ends.length*15+4:0))+'px';
+                    rail.style.display=slots.length||vids.length?'block':'none';
+                    for(const {g,x:px} of slots){
+                        const b=node('button','▾');
+                        b.type='button';
+                        b.title=RheedTimeline.localLabel(g.start)+' · '+g.events.length+' image(s)';
+                        b.setAttribute('aria-label','Open RHEED image at '+b.title);
+                        Object.assign(b.style,{
+                            position:'absolute',left:px+'px',
+                            transform:'translateX(-50%)',
+                            width:'62px',height:'55px',padding:'2px',
+                            border:'1px solid #9876ae',borderRadius:'4px',
+                            background:'#fff',display:'flex',
+                            alignItems:'center',justifyContent:'center'
+                        });
+                        b.onclick=()=>openGroup(g.key).catch(error=>{status.textContent=error.message;});
+                        rail.append(b);
+                        previewFor(g).then(src=>{
+                            if(version!==st.version||!b.isConnected||!src)return;
+                            const img=node('img');img.src=src;img.alt='';
+                            Object.assign(img.style,{
+                                maxWidth:'56px',maxHeight:'49px',
+                                objectFit:'contain'
+                            });
+                            b.replaceChildren(img);
+                        });
+                    }
+                };
+                railPaints.set(gd,paint);
+                gd.on('plotly_relayout',paint);
+                gd.on('plotly_afterplot',paint);
+            }
+            st.a=a;railPaints.get(gd)();
+        }
+
+        const clicked=ev=>{
+            const cd=ev.points?.[0]?.customdata;
+            if(Array.isArray(cd)&&cd[0]==='pdi-rheed')openGroup(cd[1]).catch(error=>{status.textContent=error.message;});
+        };
+        let lo=windowStart??Math.min(...groups.map(g=>g.start)),hi=windowEnd??Math.max(...groups.map(g=>g.end??g.start));
+        if(hi<=lo){lo-=1000;hi+=1000;}
+        const utc=RheedTimeline.localAxis(lo,hi);
+        await plotly.newPlot(graph,RheedTimeline.traces(groups.filter(g=>!g.video),utc),{
+            height:185,margin:{l:30,r:20,t:12,b:55},showlegend:false,
+            xaxis:{type:'date',title:utc.label,range:[new Date(utc.lo).toISOString().slice(0,-1),new Date(utc.hi).toISOString().slice(0,-1)]},
+            yaxis:{visible:false,range:[0,1],fixedrange:true}
+        },{responsive:true,displaylogo:false});
+        graph.on('plotly_click',clicked);
+        thumbnailRail(graph,utc);
+        // Keep a keyboard-accessible event list without forcing image downloads.
+        const list=node('details');list.append(node('summary','Acquisition list ('+groups.length+')'));
+        for(const g of groups){
+            const b=node('button',RheedTimeline.localLabel(g.start)+' · '+(g.video?'Video':g.events.length+' image(s)'));
+            b.style.display='block';b.onclick=()=>openGroup(g.key).catch(error=>{status.textContent=error.message;});list.append(b);
+        }
+        section.append(list);
+        let queue=Promise.resolve();
+        function overlay(){
+            queue=queue.then(async()=>{
+                if(!section.isConnected)return;
+                let count=0;
+                for(const gd of oldPlots){
+                    if(!gd.isConnected||gd._fullLayout?.xaxis?.type!=='date')continue;
+                    const existing=(gd.data||[]).map((t,i)=>t.meta==='pdi-rheed'?i:-1).filter(i=>i>=0);
+                    if(existing.length)await plotly.deleteTraces(gd,existing);
+                    const a=RheedTimeline.axis(gd.data||[],mode.value);
+                    if(!a){thumbnailRail(gd,null);continue;}
+                    let n=gd._pdiRheedAxis||90;
+                    if(!gd._pdiRheedAxis)while(gd.layout?.['yaxis'+n])n++;
+                    const t=RheedTimeline.traces(groups.filter(g=>!g.video),a,'y'+n);
+                    if(t.length){
+                        const axisKey='yaxis'+n;
+                        await plotly.relayout(gd,{[axisKey]:{overlaying:'y',anchor:'x',range:[0,1],visible:false,fixedrange:true}});
+                        gd._pdiRheedAxis=n;
+                        await plotly.addTraces(gd,t);count++;
+                        if(!gd._pdiRheedTimelineClick){gd.on('plotly_click',clicked);gd._pdiRheedTimelineClick=true;}
+                    }
+                    thumbnailRail(gd,a);
+                }
+                controls.title=count+' growth plots annotated';
+            }).catch(error=>{status.textContent+=' · Overlay: '+error.message;});
+        }
+        mode.onchange=overlay;thumbToggle.onchange=()=>{ for(const paint of railPaints.values())paint(); };overlay();
+    }
+
+    function rheedH5Rows(text){
+        const records=[];
+        let row=[],value='',quoted=false;
+        text=text.replace(/^\uFEFF/,'');
+        for(let i=0;i<text.length;i++){
+            const c=text[i];
+            if(c==='"'){
+                if(quoted&&text[i+1]==='"'){value+='"';i++;}
+                else quoted=!quoted;
+            }else if(!quoted&&(c===','||c==='\n')){
+                row.push(value);value='';
+                if(c==='\n'){records.push(row);row=[];}
+            }else if(c!=='\r'||quoted)value+=c;
+        }
+        if(quoted)throw Error('Incomplete RHEED CSV');
+        if(value||row.length){row.push(value);records.push(row);}
+        const header=records.shift()||[];
+        return records.filter(r=>r.length===header.length)
+            .map(r=>Object.fromEntries(header.map((k,i)=>[k,r[i]])))
+            .filter(r=>r.record_type==='recording'&&/\.h5$/i.test(r.file_name||'')&&
+                r.recording_status==='complete'&&r.recording_id&&r.m8_id)
+            .map(r=>{
+                const start=RheedTimeline.absolute(r.video_start_time),
+                    end=RheedTimeline.absolute(r.video_end_time),n=Number(r.number_of_frames);
+                if(start===null||end===null||end<=start||!Number.isInteger(n)||n<=0)return null;
+                return {recording_id:r.recording_id,name:r.file_name,result_type:'video',
+                    datetime:r.video_start_time,start_time:r.video_start_time,end_time:r.video_end_time,
+                    number_of_frames:n,video_link:r.file_path,sample:{sample_id:r.m8_id},
+                    exposure_min_us:r.exposure_min_us,exposure_max_us:r.exposure_max_us};
+            }).filter(Boolean);
+    }
+    async function readRheedH5Rows(base,e,fetcher=root.fetch.bind(root)){
+        const file=e.data.data_file||e.mainfile?.replace(/RHEED_meta\.archive\.json$/i,'RHEED_meta.csv');
+        if(!/RHEED_meta\.csv$/i.test(file||''))return [];
+        const url=rawImageUrl(base,e,file);
+        if(!url)return [];
+        const raw=await fetcher(url,{credentials:'same-origin'});
+        if(!raw.ok)throw Error('RHEED metadata HTTP '+raw.status);
+        const blob=await raw.blob();
+        if(blob.size>2000000)throw Error('RHEED CSV exceeds metadata size limit');
+        return rheedH5Rows(await blob.text());
+    }
     function rheedStage(life,stages,r){
         const sample=r?.sample;
         if(!sample)return null;
@@ -462,7 +988,7 @@
                 const rows=await archives(
                     base,entries.slice(i,i+100).map(e=>e.entry_id),
                     {
-                        m_def:'*',
+                        m_def:'*',data_file:'*',mbe_experiment_ref:'*',
                         results:{
                             sample:{
                                 sample_id:'*',
@@ -480,6 +1006,26 @@
                             links.splice(j,1);
                     }
 
+                    const imageStages=new Set((e.data.results||[]).map(r=>rheedStage(life,stages,r)?.id));
+                    if([...imageStages].some(Boolean)||!(e.data.results||[]).length){
+                        try{
+                            const byStage=new Map();
+                            for(const v of await readRheedH5Rows(base,e)){
+                                const stage=rheedStage(life,stages,v);
+                                if(!stage)continue;
+                                if(!byStage.has(stage.id))byStage.set(stage.id,[]);
+                                byStage.get(stage.id).push(v);
+                            }
+                            for(const [sid,videos] of byStage){
+                                const stage=stages.find(x=>x.id===sid);
+                                links.push({id:e.entry_id,method:'RHEED',stage:sid,
+                                    scope:relation(life,id,stage,dateOf(videos[0])),
+                                    rheedResults:true,rheedVideos:videos,
+                                    rheedVideoOnly:!imageStages.has(sid),
+                                    rheedExperiment:refId(e.data.mbe_experiment_ref)});
+                            }
+                        }catch(error){issues.push('RHEED video metadata: '+error.message);}
+                    }
                     for(const r of e.data.results||[]){
                         const stage=rheedStage(life,stages,r);
                         if(!stage)continue;
@@ -5000,6 +5546,19 @@
                 card.append(node('p',item.scope+(item.stageIds.length?' · '+item.stageIds.map(a=>nameOf(life.byId.get(a))).join(', '):''),'dossier-scope'));
                 try {
                     if(method==='RHEED'&&item.rheedResults){
+                        for(const v of item.rheedVideos||[]){
+                            const start=RheedTimeline.absolute(v.start_time),
+                                end=RheedTimeline.absolute(v.end_time);
+                            card.append(node('h3',v.name),
+                                node('p',RheedTimeline.localLabel(start)+' – '+RheedTimeline.localLabel(end)),
+                                node('p','Duration: '+((end-start)/1000).toFixed(3)+' s · '+v.number_of_frames+' frames'));
+                            const url=RheedTimeline.externalVideoUrl(v.video_link);
+                            if(url){
+                                const a=node('a','Open external video ↗');a.href=url;
+                                a.target='_blank';a.rel='noopener noreferrer';card.append(a);
+                            }else card.append(node('p','External video link pending. No video stored in NOMAD.'));
+                        }
+                        if(item.rheedVideoOnly)continue;
                         const [e]=await datasetData(
                             item.id+':rheed',
                             ()=>archives(base,[item.id],{
@@ -5195,6 +5754,14 @@
                     }
                     await showFigures(card,figures,method);
                     if(!figures.length&&!(method==='AFM'&&(e.data.results||[]).some(r=>r.image||r.crop_image)))card.append(node('p','No ready-to-display figure in this archive. Open the original NOMAD entry for raw/HDF5 or plugin-specific data.'));
+                    if(method==='Growth'){
+                        try{
+                            await addRheedGrowthTimeline(card,item,life,catalog,scoped(),base,
+                                archives,datasetData,plotLibrary,node);
+                        }catch(error){
+                            card.append(node('p','RHEED timeline: '+error.message));
+                        }
+                    }
                 }catch(e){card.append(node('p','Could not load data: '+e.message));}
             }
         }
