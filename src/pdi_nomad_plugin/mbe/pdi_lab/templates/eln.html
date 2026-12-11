@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="de">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PDI ELN</title><link rel="stylesheet" href="static/eln.css"></head>
+<body>
+<header><div><h1>MBE Electronic Lab Notebook</h1><p>NOMAD holder catalog · revisioned ELN draft · server finalization not enabled</p></div><div class="tools"><label class="file">ELN JSON öffnen<input id="open" type="file" accept=".json,application/json"></label><button id="saveNomad" class="primary">Save to NOMAD</button><button id="export" class="primary">JSON exportieren</button><button id="mode">Read-only</button><button id="commentShortcut">+ Add comment</button></div></header>
+<div id="status" role="status"></div>
+<main class="eln-workspace">
+<section id="binding" class="card"></section><section id="panel" class="eln-sections"></section>
+</main>
+<footer class="finish-footer"><button id="saveNomadBottom" type="button" class="primary" disabled>Save to NOMAD</button><button id="finish" type="button" class="finish-button">Finish Experiment</button><span class="subtle">Draft only – no experiment or physical layers will be created in NOMAD.</span></footer>
+<dialog id="finishDialog" aria-labelledby="finishTitle">
+  <div id="finishContent"></div>
+</dialog>
+<script src="static/sample_lifecycle.js"></script><script src="static/eln_model.js"></script><script src="static/eln_nomad.js"></script><script src="static/eln_ui.js"></script>
+</body></html>

@@ -102,6 +102,51 @@ async def samples():
     )
 
 
+
+@app.get('/eln', response_class=HTMLResponse)
+async def eln():
+    html = (TEMPLATE_DIR / 'eln.html').read_text(encoding='utf-8')
+    return dashboard_html(
+        html.replace('</head>', dashboard_config_script() + '</head>', 1),
+        (
+            'sample_lifecycle.js',
+            'eln_model.js',
+            'eln_nomad.js',
+            'eln_ui.js',
+        ),
+    )
+
+
+@app.get('/static/eln.css')
+async def eln_styles():
+    return FileResponse(
+        STATIC_DIR / 'eln.css',
+        media_type='text/css',
+        headers={'Cache-Control': 'no-store'},
+    )
+
+
+@app.get('/static/eln_model.js')
+async def eln_model_javascript():
+    return FileResponse(
+        STATIC_DIR / 'eln_model.js', media_type='application/javascript'
+    )
+
+
+@app.get('/static/eln_nomad.js')
+async def eln_nomad_javascript():
+    return FileResponse(
+        STATIC_DIR / 'eln_nomad.js', media_type='application/javascript'
+    )
+
+
+@app.get('/static/eln_ui.js')
+async def eln_ui_javascript():
+    return FileResponse(
+        STATIC_DIR / 'eln_ui.js', media_type='application/javascript'
+    )
+
+
 @app.get('/static/pdi-lab-logo-420.png')
 async def sidebar_logo():
     return FileResponse(

@@ -39,16 +39,21 @@ const apps = {
         accentSoft: '#E7D7F0',
         url: base + '/dashboards/new-mbe-experiment/'
     },
+    eln: {
+        title: 'Electronic Lab Notebook', step: '05',
+        accent: '#604475', accentSoft: '#F1E9F7',
+        url: base + '/dashboards/pdi-lab/eln'
+    },
     sample_database: {
         title: 'Sample Database',
-        step: '05',
+        step: '06',
         accent: '#8150A1',
         accentSoft: '#E2CEEC',
         url: base + '/dashboards/pdi-lab/samples'
     },
     library: {
         title: 'Lab Library',
-        step: '06',
+        step: '07',
         accent: '#6F3F92',
         accentSoft: '#DDC5E9',
         url: base + '/dashboards/lab-library/'
@@ -189,7 +194,7 @@ function selectApp(key, updateHistory = true) {
     shell.style.setProperty('--accent', config.accent);
     shell.style.setProperty('--accent-soft', config.accentSoft);
 
-    step.textContent = config.step + ' / 06';
+    step.textContent = config.step + ' / 07';
 
     ensureFrameLoaded(key);
 
