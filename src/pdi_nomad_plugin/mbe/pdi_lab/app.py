@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from nomad.config import config
 from starlette.concurrency import run_in_threadpool
+from nomad.utils import hash as nomad_hash
 
 NOMAD_GUI_V2_MAJOR = 2
 
@@ -16,6 +17,20 @@ TEMPLATE_DIR = BASE_DIR / 'templates'
 STATIC_DIR = BASE_DIR / 'static'
 
 app = FastAPI()
+
+from pdi_nomad_plugin.mbe.pdi_lab.eln_persistence import (
+    create_eln_persistence_router,
+)
+
+app.include_router(create_eln_persistence_router())
+
+
+from pdi_nomad_plugin.mbe.growth_run_reservation import (
+    create_growth_run_router,
+)
+
+app.include_router(create_growth_run_router())
+
 
 
 def dashboard_config_script():
@@ -112,9 +127,25 @@ async def eln():
             'sample_lifecycle.js',
             'eln_model.js',
             'eln_nomad.js',
+            'eln_finalize.js',
+            'eln_orchestrator.js',
+            'eln_native_client.js',
             'eln_ui.js',
         ),
     )
+
+
+@app.get('/api/entry-id')
+async def calculate_entry_id(
+    upload_id: str,
+    filename: str,
+):
+    return {
+        'entry_id': nomad_hash(
+            upload_id,
+            filename,
+        )
+    }
 
 
 @app.get('/static/eln.css')
@@ -123,6 +154,57 @@ async def eln_styles():
         STATIC_DIR / 'eln.css',
         media_type='text/css',
         headers={'Cache-Control': 'no-store'},
+    )
+
+
+@app.get('/static/mbe_drafts.js')
+async def eln_native_drafts_javascript():
+    return FileResponse(
+        BASE_DIR.parent / 'new_mbe_experiment' / 'static' / 'mbe_drafts.js',
+        media_type='application/javascript',
+        headers={'Cache-Control': 'no-store'},
+    )
+
+
+@app.get('/static/mbe_nomad_write.js')
+async def eln_native_writer_javascript():
+    return FileResponse(
+        BASE_DIR.parent / 'new_mbe_experiment' / 'static' / 'mbe_nomad_write.js',
+        media_type='application/javascript',
+        headers={'Cache-Control': 'no-store'},
+    )
+
+
+@app.get('/static/mbe_lifecycle_write.js')
+async def eln_native_lifecycle_javascript():
+    return FileResponse(
+        BASE_DIR.parent / 'new_mbe_experiment' / 'static' / 'mbe_lifecycle_write.js',
+        media_type='application/javascript',
+        headers={'Cache-Control': 'no-store'},
+    )
+
+
+@app.get('/static/eln_native_client.js')
+async def eln_native_client_javascript():
+    return FileResponse(
+        STATIC_DIR / 'eln_native_client.js',
+        media_type='application/javascript',
+    )
+
+
+@app.get('/static/eln_orchestrator.js')
+async def eln_orchestrator_javascript():
+    return FileResponse(
+        STATIC_DIR / 'eln_orchestrator.js',
+        media_type='application/javascript',
+    )
+
+
+@app.get('/static/eln_finalize.js')
+async def eln_finalize_javascript():
+    return FileResponse(
+        STATIC_DIR / 'eln_finalize.js',
+        media_type='application/javascript',
     )
 
 

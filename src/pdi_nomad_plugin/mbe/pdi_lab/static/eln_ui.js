@@ -58,9 +58,9 @@ function holderPanel(p){
  wrap.append(t);layout.append(visual,wrap);p.append(layout);
 }
 let preparationOpen=true;
-const blankPreparation=()=>({recipe:null,rows:null,catalogPromise:null,selected:'',visibleFlows:0,params:{power_W:null,gas_flows:[{gas:null,controller:'MFC1',flow_sccm:null},{gas:null,controller:'MFC2',flow_sccm:null}],comment:''}});
+const blankPreparation=()=>({editingId:null,recipe:null,rows:null,catalogPromise:null,selected:'',visibleFlows:0,params:{power_W:null,gas_flows:[{gas:null,controller:'MFC1',flow_sccm:null},{gas:null,controller:'MFC2',flow_sccm:null}],comment:''}});
 let prepState=blankPreparation();
-const pendingPreparation=()=>!!prepState.selected||!!prepState.recipe||Object.entries(prepState.params).some(([k,v])=>k==='gas_flows'?v.some(row=>row.gas!=null||row.flow_sccm!=null):v!=null&&v!=='');
+const pendingPreparation=()=>!!prepState.editingId||!!prepState.selected||!!prepState.recipe||Object.entries(prepState.params).some(([k,v])=>k==='gas_flows'?v.some(row=>row.gas!=null||row.flow_sccm!=null):v!=null&&v!=='');
 
 const durationMinutes=seconds=>seconds==null?null:seconds/60;
 function recipeAtmosphereText(n){
@@ -113,6 +113,13 @@ function preparationPanel(p){
  }
  if(permitted()&&targets.length&&window.ELNNomad?.listAnnealingRecipes){
   const state=prepState;
+
+  if(state.editingId){
+   body.append(el('p',
+    'Editing existing surface treatment. Save to NOMAD applies the changes.',
+    'subtle'
+   ));
+  }
   const list=el('select'),o=el('option','Select GC / MC annealing recipe');o.value='';list.append(o);
   const info=el('p',state.recipe?'Location: '+state.recipe.chamber:'Loading recipes…','subtle');
   function populate(){
@@ -167,7 +174,10 @@ function preparationPanel(p){
    }catch(e){info.textContent=e.message;}
   };
   body.append(list,info,retry,recipeDetails,additional,
-   button('Clear',()=>{prepState=blankPreparation();render();}));
+   button(state.editingId?'Cancel edit':'Clear',()=>{
+     prepState=blankPreparation();
+     render();
+    }));
   loadRecipes();
  }
  for(const r of d.substrate_preparation||[]){
@@ -186,6 +196,46 @@ function preparationPanel(p){
    for(const flow of r.parameters?.gas_flows||[])if(r.treatment_format_version>=2?(flow.gas!=null||flow.flow_sccm!=null):Object.values(flow).some(v=>v!=null&&v!==''))content.append(el('p',(r.treatment_format_version>=2?'Additional gas: ':'Actual gas: ')+[flow.gas,flow.controller,flow.flow_sccm==null?null:flow.flow_sccm+' sccm'].filter(v=>v!=null&&v!=='').join(' · ')));
    box.append(details);
   }
+  if(permitted()&&!r.process_ref&&r.status==='documented_local'){
+   const controls=el('div',null,'actions');
+
+   if(r.treatment_format_version===3){
+    controls.append(button('Edit',()=>{
+     if(!permitted())return;
+
+     if(pendingPreparation()&&
+        !confirm('Discard current unsaved treatment inputs?'))return;
+
+     const state=blankPreparation();
+
+     state.editingId=r.id;
+     state.recipe=M.clone(r.recipe);
+     state.selected=r.recipe.entry_id||
+      String(r.recipe.reference||'').split('/archive/')[1]?.split('#')[0]||'';
+
+     state.params=M.clone(r.parameters);
+     prepState=state;
+     preparationOpen=true;
+
+     render();
+     say('Editing existing surface treatment.');
+    }));
+   }
+
+   controls.append(button('Delete',()=>{
+    if(!permitted())return;
+
+    if(!confirm('Remove this surface treatment from the ELN?'))return;
+
+    if(prepState.editingId===r.id)
+     prepState=blankPreparation();
+
+    action(doc=>M.removeTreatmentDraft(doc,r.id));
+   }));
+
+   box.append(controls);
+  }
+
   body.append(box);
  }
  section.append(body);p.append(section);
@@ -268,7 +318,54 @@ function patchLayer(p){action(v=>M.upsert(v,'layers',{id:selected,...p}),false)}
 let layerDeleteSession=null;
 function layerPanel(p){
  let bar=el('div',null,'row');bar.append(button('Substrate',()=>{selected=null;render()},false,selected===null?'active':''));for(const [i,l] of (d.layers||[]).entries())bar.append(button('Layer '+(i+1),()=>{selected=l.id;render()},false,l.id===selected?'active':''));bar.append(button('+ Add new layer',()=>{action(v=>M.addLayer(v));selected=d.layers.at(-1).id;render()},!permitted(),'primary'));p.append(bar);
- const l=(d.layers||[]).find(x=>x.id===selected);if(!l){p.append(el('h2','Substrate · Surface treatment'));preparationPanel(p);return;}
+ const l=(d.layers||[]).find(x=>x.id===selected);
+ if(!l){
+  p.append(el('h2','Substrate parameters'));
+
+  const params=d.substrate_parameters||{};
+  const grid=el('div',null,'fields layer-parameter-grid');
+
+  function updateParameter(key,value){
+   if(!permitted()||selected!==null)return;
+
+   if(value!==null&&
+      (typeof value!=='number'||!Number.isFinite(value))){
+    say('Enter a valid numerical value.',true);
+    return;
+   }
+
+   action(x=>({
+    ...x,
+    revision:x.revision+1,
+    substrate_parameters:{
+     rotation_rpm:null,
+     angle_deg:null,
+     ...(x.substrate_parameters||{}),
+     [key]:value
+    }
+   }),false);
+  }
+
+  grid.append(
+   field(
+    'Rotation (rpm)',
+    params.rotation_rpm,
+    v=>updateParameter('rotation_rpm',v),
+    'number'
+   ),
+   field(
+    'Angle (°)',
+    params.angle_deg,
+    v=>updateParameter('angle_deg',v),
+    'number'
+   )
+  );
+
+  p.append(grid);
+  p.append(el('h2','Substrate · Surface treatment'));
+  preparationPanel(p);
+  return;
+ }
  const index=d.layers.findIndex(x=>x.id===l.id);
  const review=el('div',null,'row');
  review.style.gap='6px';
@@ -483,14 +580,13 @@ let logSection=null;
 function render(){
  layerDeleteSession=null;
  $('mode').textContent=view?'Edit view':'Read-only';$('mode').disabled=false;
- $('commentShortcut').disabled=!permitted();
  let p=$('panel');
  // Preserve the actual collapsed/open state even before a queued toggle event.
  for(const child of p.children)if(child.dataset?.section)expanded.set(child.dataset.section,child.open);
  p.replaceChildren();stackNode=null;
  if(!permitted()){
   const info=el('div',null,'card');info.append(el('p',!activeHolder&&!view?'Select a filled holder and enter Growth Run ID, grower and date.':'Read-only view.'));
-  if(!view&&d.format_version===M.VERSION&&!M.editable(d))info.append(button('Lokale Arbeitskopie öffnen',()=>action(x=>M.reopenLocal(x))));
+  if(!view&&d.format_version===M.VERSION&&!M.editable(d))info.append(button('Open local working copy',()=>action(x=>M.reopenLocal(x))));
   p.append(info);
  }
  accordion(p,'holder','Sample holder · '+(d.holder_label||'—'),holderPanel);
@@ -506,12 +602,39 @@ function render(){
   stack.append(el('h3','Layer stack'));stackNode=el('div');stack.append(stackNode);refreshStack();
   layerPanel(editor);layout.append(stack,editor);body.append(layout);
  });
- $('finish').disabled=!permitted();
- $('saveNomad').disabled=busy||!activeHolder||d.holder_ref!==activeHolder.holder_ref||d.format_version!==M.VERSION;
+ const canResume=
+  !busy&&!!activeHolder&&
+  d.holder_ref===activeHolder.holder_ref&&
+  d.format_version===M.VERSION&&
+  d.state==='finalizing'&&
+  !!d.finalization;
+
+ $('finish').disabled=!permitted()&&!canResume;
+ const recovery=$('recoverNativeELN');
+ if(recovery)recovery.disabled=busy;
+
+ const allocateButton=$('allocateGrowthRun');
+ if(allocateButton){
+  if(d.state==='closed_nomad')
+   allocateButton.disabled=busy;
+  else if(busy||view||!M.editable(d))
+   allocateButton.disabled=true;
+ }
+
+
+ $('finish').textContent=
+  d.state==='finalizing'
+   ?'Resume Finalization'
+   :d.state==='closed_nomad'
+    ?'Experiment Finalized'
+    :'Finish Experiment';
+ $('saveNomad').disabled=
+  busy||!activeHolder||
+  d.holder_ref!==activeHolder.holder_ref||
+  d.format_version!==M.VERSION||
+  ['finalizing','closed_nomad'].includes(d.state);
  $('saveNomadBottom').disabled=$('saveNomad').disabled;
 }
-$('commentShortcut').textContent='New comment';
-$('commentShortcut').onclick=newComment;
 // Two-stage confirmation; native modal disables the background. Every open
 // creates a fresh review session. Cancel/Escape discards it without editing.
 const finishDialog=$('finishDialog'), finishContent=$('finishContent');
@@ -526,30 +649,229 @@ function cancelFinish(){
 }
 finishDialog.addEventListener('cancel',e=>{e.preventDefault();cancelFinish();});
 finishDialog.addEventListener('close',()=>{if(!finishDialog.open)resetFinish();});
+function renderNativeFinishPlan(plan,holder){
+ const panel=el('div',null,'card');
+ panel.append(
+  el('h3','Native NOMAD finalization plan'),
+  el('p','Target upload: '+(
+   holder.target_upload_name||plan.upload_id
+  )),
+  el('p','Upload ID: '+plan.upload_id),
+  el('p','Filled Holder: '+holder.holder_label),
+  el('p','Experiment: '+plan.filename),
+  el('p','Stacks: '+plan.post_normalization_plan.length),
+  el('p','Physical layers: '+(
+   plan.layer_ids.length*plan.post_normalization_plan.length
+  ))
+ );
+
+ for(const stack of plan.post_normalization_plan){
+  const section=el('div',null,'card');
+
+  section.append(el('h3',stack.stack_id));
+
+  const rows=[
+   {
+    name:stack.mandatory_layer_1,
+    layer:stack.mandatory_layer_1_properties,
+    source:'Normalizer + native writer'
+   },
+   ...stack.extra_layer_archives.map(extra=>({
+    name:extra.thin_film.lab_id,
+    layer:extra.nominal_properties_local_only,
+    source:'Native writer'
+   }))
+  ];
+
+  for(const row of rows){
+   const layer=row.layer;
+
+   const doping=layer.dopant
+    ? ' · '+layer.dopant+
+      (layer.dopantValue
+       ? ' '+layer.dopantValue+' '+layer.dopantUnit
+       : '')
+    : '';
+
+   section.append(
+    el('p',row.name),
+    el('p',layer.composition+' · '+
+     layer.thicknessNm+' nm'+doping),
+    el('p',row.source,'subtle')
+   );
+  }
+
+  panel.append(section);
+ }
+
+ panel.append(el('p',
+  'The ELN growth reference time does not set the physical growth start.',
+  'subtle'
+ ));
+
+ return panel;
+}
+
 function finishStepOne(){
  if(!permitted()||finishDialog.open)return;
  if(pendingComments()||pendingPreparation()){say('Use Save to NOMAD before finishing.',true);return;}
- if((d.substrate_preparation||[]).some(e=>!e.process_ref)){say('Use Save to NOMAD and confirm completed surface treatments before finishing.',true);return;}
  try{
   const review=M.reviewFinish(d);
-  finishSession={review,step:1};
+  if(!activeHolder)
+   throw Error('Load a verified Filled Holder first.');
+
+  const plan=window.ELNFinalize.build(
+    d,activeHolder,window.NomadMbeDrafts,
+    {allowPendingTreatments:true}
+   );
+
+  finishSession={review,plan,step:1};
   const session=finishSession;
-  const title=el('h2','Finish local ELN draft?');title.id='finishTitle';
+  const title=el('h2','Review native experiment plan');title.id='finishTitle';
   const info=el('div',null,'card');
   info.append(el('p','Growth Run: '+(review.run||'—')),el('p','Revision: '+review.revision),
    el('p','ELN data: '+(dirty?'Local changes not exported':'No pending local edits')),
    el('p','Layer overview:'));
   review.layers.forEach((l,i)=>info.append(el('div','Layer '+(i+1)+' · '+l.composition)));
   if(!review.layers.length)info.append(el('p','No growth layers documented.'));
+
+  const treatments=d.substrate_preparation||[];
+
+  info.append(el('p','Surface treatments: '+treatments.length));
+
+  for(const event of treatments){
+   info.append(el('div',
+    (event.recipe?.name||'Surface treatment')+
+    ' | '+(event.targets||[]).map(t=>t.position).join(', ')+
+    ' | '+(event.process_ref
+     ?'Native process already verified'
+     :'Native process will be created')
+   ));
+  }
   const proceed=button('Continue',()=>{if(finishSession===session)finishStepTwo();},false,'primary');
   const cancel=button('Cancel',cancelFinish);
   const controls=el('div',null,'finish-controls');controls.append(cancel,proceed);
   finishContent.replaceChildren(el('p','Step 1 of 2 · Review','subtle'),title,
    el('p','Review the remaining documented layers before closing the ELN draft.'),info,
-   el('p','No experiment or physical layers will be created in NOMAD.'),controls);
+   renderNativeFinishPlan(plan,activeHolder),
+   el('p','Preview only: no native entries will be created yet.'),
+   controls);
   finishDialog.showModal();cancel.focus();
  }catch(e){resetFinish();say(e.message,true);}
 }
+async function runNativeFinalization(plan=null){
+ if(busy||!activeHolder||
+    d.holder_ref!==activeHolder.holder_ref)return;
+
+ if(d.state!=='finalizing'&&!permitted())return;
+
+ busy=true;
+
+ try{
+  render();
+
+  const native=window.ELNNativeClient.createClient({
+   fetch:window.fetch.bind(window),
+   apiBase:window.NOMAD_API_BASE,
+   nativeWriter:window.NomadMbeWriter,
+   lifecycleWriter:window.NomadMbeLifecycleWrite,
+   sampleLifecycle:window.PdiSampleLifecycle
+  });
+
+  // Reload the persisted state before starting or resuming.
+  const latest=await window.ELNNomad.loadDraft(
+   d.growth_run_id,activeHolder
+  );
+
+  if(JSON.stringify(latest)!==JSON.stringify(savedEnvelope)){
+   throw Error(
+    'The saved ELN revision has changed. Reload before continuing.'
+   );
+  }
+
+  if(d.state!=='finalizing'){
+   await window.ELNNomad.checkGrowthRun(d.growth_run_id);
+   const available=await window.ELNNomad.listHolders();
+
+   if(!available.some(
+    holder=>holder.entry_id===activeHolder.holder_entry_id
+   )){
+    throw Error(
+     'Filled Holder has already been assigned to an experiment.'
+    );
+   }
+
+   const fresh=await window.ELNNomad.readHolder(
+    activeHolder.holder_entry_id
+   );
+
+   const verifiedPlan=window.ELNFinalize.build(
+     d,fresh,window.NomadMbeDrafts,
+     {allowPendingTreatments:true}
+    );
+
+   if(JSON.stringify(verifiedPlan)!==JSON.stringify(plan)){
+    throw Error(
+     'Holder occupancy or finalization plan has changed.'
+    );
+   }
+
+   activeHolder=fresh;
+
+    await window.ELNNomad.reserveGrowthRun(
+     d.growth_run_id,activeHolder
+    );
+  }
+
+  const persistence=
+   window.ELNNomad.createFinalizationPersistence(
+    activeHolder,savedEnvelope,envelope=>{
+     savedEnvelope=envelope;
+     d=M.load(envelope.document);
+     dirty=false;
+
+     say(
+      'Finalization: '+
+      (d.finalization?.stage||d.state)
+     );
+
+     render();
+    }
+   );
+
+  const orchestrator=window.ELNOrchestrator.createClient({
+   adapter:window.ELNFinalize,
+   writer:native.writer,
+   lifecycle:native.lifecycle,
+   persist:persistence.persist,
+   claimHolder:window.ELNNomad.claimHolder,
+
+    saveTreatment:(document,event,holder)=>
+     window.ELNNomad.saveTreatment(
+      document,event,holder,window.PdiSampleLifecycle
+     )
+  });
+
+  d=await orchestrator.run(d,plan,activeHolder);
+
+  dirty=false;
+  view=true;
+
+  say('Experiment finalized successfully in NOMAD.');
+
+ }catch(error){
+  say(
+   'Finalization interrupted: '+error.message+
+   '. Do not create another experiment for this run.',
+   true
+  );
+
+ }finally{
+  busy=false;
+  render();
+ }
+}
+
 function finishStepTwo(){
  if(!finishDialog.open||finishSession?.step!==1)return;
  finishSession.step=2;
@@ -557,25 +879,348 @@ function finishStepTwo(){
  const title=el('h2','Confirm Experiment Finalization');title.id='finishTitle';
  const consent=el('input');consent.type='checkbox';consent.checked=false;
  const label=el('label',null,'finish-consent');
- label.append(consent,el('span','I confirm that the documented growth layers correspond to the experiment.'));
+ label.append(consent,el('span','I confirm that the documented surface treatments were performed and that the growth layers correspond to the experiment.'));
  const submit=button('Confirm & Finish Experiment',()=>{
   if(!finishDialog.open||finishSession!==session||session.step!==2||!consent.checked||!permitted())return;
   submit.disabled=true;
   try{
-   const next=M.finishReviewed(d,session.review,consent.checked);
-   cancelFinish();d=next;dirty=true;
-   say('Local draft closed. Export the JSON to keep this revision. No NOMAD changes.');
-   render();
+   // Validate the reviewed snapshot without closing it locally.
+   M.finishReviewed(d,session.review,consent.checked);
+   cancelFinish();
+   void runNativeFinalization(session.plan);
   }catch(e){cancelFinish();say(e.message,true);}
  },true,'finish-button');
  consent.onchange=()=>{submit.disabled=!consent.checked;};
  const cancel=button('Cancel',cancelFinish),controls=el('div',null,'finish-controls');
  controls.append(cancel,submit);
  finishContent.replaceChildren(el('p','Step 2 of 2 · Confirmation','subtle'),title,
-  el('p','This closes the local ELN draft only. Server finalization is disabled until the existing normalizer workflow has been verified.'),label,controls);
+  el('p','This creates pending native surface treatments, the NOMAD experiment and physical layers, updates sample and holder lifecycle states, and saves the finalized ELN with native references.'),label,controls);
  cancel.focus();
 }
-$('finish').onclick=finishStepOne;
+
+function openRecoveryDialog(){
+ if(busy)return;
+
+ const existing=document.getElementById('elnRecoveryDialog');
+
+ if(existing)existing.remove();
+
+ const dialog=el('dialog');
+ dialog.id='elnRecoveryDialog';
+
+ Object.assign(dialog.style,{
+  width:'min(560px,90vw)',
+  padding:'24px',
+  border:'1px solid #888',
+  borderRadius:'10px',
+  background:'var(--panel, white)',
+  color:'inherit'
+ });
+
+ const title=el('h2','Recover saved ELN');
+
+ const description=el('p',
+  'Select a Filled Holder and one of its saved Growth Runs.'
+ );
+
+ const holderInput=el('select');
+ const runInput=el('select');
+
+ const holderLabel=el('label','Filled Holder','field');
+ holderLabel.append(holderInput);
+
+ const runLabel=el('label','Growth Run ID','field');
+ runLabel.append(runInput);
+
+ for(const input of [holderInput,runInput]){
+  input.style.width='100%';
+  input.style.boxSizing='border-box';
+  input.disabled=true;
+ }
+
+ const details=el('div');
+ Object.assign(details.style,{
+  marginTop:'14px',
+  padding:'12px',
+  border:'1px solid #aaa',
+  borderRadius:'6px',
+  lineHeight:'1.7'
+ });
+
+ const warning=el('p','Searching saved ELNs ...');
+ warning.style.color='#b45309';
+
+ const discard=el('input');
+ discard.type='checkbox';
+
+ const discardLabel=el('label');
+ discardLabel.append(
+  discard,
+  document.createTextNode(' Discard unsaved local changes')
+ );
+
+ discardLabel.hidden=
+  !(dirty||pendingComments()||pendingPreparation());
+
+ const controls=el('div');
+
+ Object.assign(controls.style,{
+  display:'flex',
+  justifyContent:'flex-end',
+  gap:'12px',
+  marginTop:'20px'
+ });
+
+ let available=[];
+ let discoveryWarning='';
+
+ function option(value,label){
+  const o=el('option',label);
+  o.value=value;
+  return o;
+ }
+
+ function currentHolder(){
+  return available.find(
+   h=>h.entry_id===holderInput.value
+  );
+ }
+
+ function currentRun(){
+  return currentHolder()?.runs.find(
+   r=>r.run===runInput.value
+  );
+ }
+
+ function updateDetails(){
+  const r=currentRun();
+
+  details.replaceChildren();
+
+  recover.disabled=!r;
+
+  if(!r){
+   details.hidden=true;
+   return;
+  }
+
+  details.hidden=false;
+
+  for(const [label,value] of [
+   ['Status',r.state],
+   ['Grower',r.grower||'—'],
+   ['Experiment date',r.date||'—'],
+   ['Layers',r.layers],
+   ['Saved revision',r.save_index],
+   ['Document revision',r.revision??'—'],
+   ['Last saved',r.saved_at||'—']
+  ]){
+   const line=el('div');
+   line.append(
+    el('strong',label+': '),
+    document.createTextNode(String(value))
+   );
+   details.append(line);
+  }
+ }
+
+ function updateRuns(){
+  const holder=currentHolder();
+
+  runInput.replaceChildren(
+   option('','Select Growth Run')
+  );
+
+  for(const r of holder?.runs||[]){
+   runInput.append(option(
+    r.run,
+    r.run+' · '+r.state+' · Revision '+r.save_index
+   ));
+  }
+
+  runInput.disabled=!holder?.runs.length;
+
+  if(holder?.runs.length===1){
+   runInput.value=holder.runs[0].run;
+  }else if(holder?.runs.some(
+   r=>r.run===d.growth_run_id
+  )){
+   runInput.value=d.growth_run_id;
+  }
+
+  updateDetails();
+ }
+
+ const cancel=button('Cancel',()=>{
+  dialog.close();
+ });
+
+ const recover=button('Recover ELN',()=>{
+  const holder=currentHolder();
+  const run=currentRun();
+
+  if(!holder||!run)return;
+
+  if((dirty||pendingComments()||pendingPreparation())&&
+     !discard.checked){
+   warning.textContent=
+    'Confirm that unsaved local changes may be discarded.';
+   return;
+  }
+
+  dialog.close();
+
+  void recoverNativeFinalization(
+   run.run,holder.entry_id
+  );
+ },true);
+
+ for(const b of [cancel,recover]){
+  b.type='button';
+ }
+
+ holderInput.onchange=()=>{
+  warning.textContent=discoveryWarning;
+  updateRuns();
+ };
+
+ runInput.onchange=updateDetails;
+
+ controls.append(cancel,recover);
+
+ dialog.append(
+  title,description,
+  holderLabel,runLabel,
+  details,discardLabel,warning,controls
+ );
+
+ details.hidden=true;
+
+ dialog.addEventListener('close',()=>dialog.remove(),{
+  once:true
+ });
+
+ document.body.append(dialog);
+ dialog.showModal();
+
+ void (async()=>{
+  try{
+   const result=await window.ELNNomad.discoverSavedELNs();
+
+   if(!dialog.isConnected||!dialog.open)return;
+
+   available=result.holders;
+
+   holderInput.replaceChildren(
+    option('','Select Filled Holder')
+   );
+
+   for(const h of available){
+    holderInput.append(option(
+     h.entry_id,
+     h.label+' ('+h.runs.length+' ELN'+
+     (h.runs.length===1?'':'s')+')'
+    ));
+   }
+
+   holderInput.disabled=!available.length;
+
+   discoveryWarning=result.warnings.length
+    ?'Some ELNs could not be inspected: '+
+      result.warnings.join('; ')
+    :'';
+
+   warning.textContent=discoveryWarning||
+    (available.length?'':'No saved ELNs found.');
+
+   if(available.length===1){
+    holderInput.value=available[0].entry_id;
+   }else if(available.some(
+    h=>h.entry_id===activeHolder?.holder_entry_id
+   )){
+    holderInput.value=activeHolder.holder_entry_id;
+   }
+
+   updateRuns();
+
+  }catch(error){
+   if(dialog.isConnected){
+    warning.textContent='Discovery failed: '+error.message;
+   }
+  }
+ })();
+}
+
+let syncRecoveredBinding=null;
+
+async function recoverNativeFinalization(run,holderId){
+ if(busy)return;
+
+ busy=true;
+
+ try{
+  render();
+
+  const recovered=await window.ELNNomad.recoverFinalization(
+   run.trim(),holderId.trim()
+  );
+
+  const next=M.load(recovered.envelope.document);
+
+  d=next;
+  activeHolder=recovered.holder;
+  savedEnvelope=recovered.envelope;
+  selected=d.layers?.[0]?.id||null;
+
+  commentDrafts=[];
+  prepState=blankPreparation();
+
+  dirty=false;
+  view=!M.editable(d);
+
+  if(typeof syncRecoveredBinding!=='function')
+   throw Error('ELN binding controller unavailable.');
+
+  syncRecoveredBinding(activeHolder);
+
+  say(
+   d.state==='closed_nomad'
+    ?'Finalized ELN recovered.'
+    :d.state==='finalizing'
+     ?'ELN recovered. Resume Finalization to continue.'
+     :'Editable ELN recovered. Revision '+
+       savedEnvelope.save_index+' loaded.'
+  );
+
+ }catch(error){
+  say('Recovery failed: '+error.message,true);
+
+ }finally{
+  busy=false;
+  render();
+ }
+}
+
+const recoveryButton=button(
+ 'Recover ELN',
+ openRecoveryDialog
+);
+
+recoveryButton.type='button';
+
+recoveryButton.id='recoverNativeELN';
+
+$('finish').insertAdjacentElement(
+ 'afterend',recoveryButton
+);
+
+$('finish').onclick=()=>{
+ if(d.state==='finalizing'){
+  void runNativeFinalization();
+ }else{
+  finishStepOne();
+ }
+};
 $('open').onchange=async e=>{if(busy)return;const f=e.target.files[0];if(!f)return;if((dirty||pendingComments()||pendingPreparation())&&!confirm('Nicht exportierte lokale Änderungen verwerfen?')){e.target.value='';return;}try{d=M.load(JSON.parse(await f.text()));dirty=false;view=true;activeHolder=null;savedEnvelope=null;commentDrafts=[];prepState=blankPreparation();selected=d.layers?.[0]?.id||null;say('ELN-Dokument lokal geöffnet.');render();}catch(err){say(err.message,true);}e.target.value='';};
 function materializeDraft(){
  let next=d;
@@ -589,56 +1234,280 @@ function materializeDraft(){
  }
  if(pendingPreparation()){
   if(!prepState.recipe)throw Error('Select a verified recipe before saving the surface treatment.');
-  next=M.saveTreatmentDraft(next,prepState.recipe,prepState.params);
+  next=prepState.editingId
+   ?M.updateTreatmentDraft(
+     next,prepState.editingId,prepState.recipe,prepState.params
+    )
+   :M.saveTreatmentDraft(
+     next,prepState.recipe,prepState.params
+    );
  }
  return next;
 }
 $('export').onclick=()=>{try{const snapshot=materializeDraft(),blob=new Blob([JSON.stringify(snapshot,null,2)+'\n'],{type:'application/json'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download=(d.growth_run_id||'eln').replace(/[^a-zA-Z0-9._-]/g,'_')+'_eln.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);say('JSON exportiert; keine NOMAD-Änderung.');}catch(e){say(e.message,true);}};
 $('mode').onclick=()=>{view=!view;render()};window.addEventListener('beforeunload',event=>{if(dirty||pendingComments()||pendingPreparation()){event.preventDefault();event.returnValue='';}});
 $('saveNomad').onclick=async()=>{
- if(busy||!activeHolder||d.holder_ref!==activeHolder.holder_ref||d.format_version!==M.VERSION)return;
- const canWriteProcesses=permitted();
- if(!canWriteProcesses&&(pendingComments()||pendingPreparation())){say("Return to edit mode before saving new inputs.",true);return;}
+ if(['finalizing','closed_nomad'].includes(d.state)){
+  say('Finalization revisions are managed by the native workflow.',true);
+  return;
+ }
+
+ if(busy||!activeHolder||
+    d.holder_ref!==activeHolder.holder_ref||
+    d.format_version!==M.VERSION)return;
+
+ if(!permitted()&&(pendingComments()||pendingPreparation())){
+  say('Return to edit mode before saving new inputs.',true);
+  return;
+ }
+
  try{
   const next=materializeDraft();
-  if(next!==d){d=next;dirty=true;commentDrafts=[];prepState=blankPreparation();}
- }catch(e){say(e.message,true);return;}
- busy=true;render();
- try{
-  // Persist the complete ELN snapshot first; retain stable treatment IDs for retries.
-  savedEnvelope=await window.ELNNomad.saveDraft(d,activeHolder,savedEnvelope);
-  dirty=false;
-  const pending=(d.substrate_preparation||[]).filter(e=>!e.process_ref);
-  if(canWriteProcesses&&pending.length){
-   const names=pending.map(e=>e.recipe.name+' · '+e.targets.map(t=>t.position+' ('+t.substrate_id+')').join(', ')).join('\n');
-   // A routine draft save must never claim that a planned treatment was performed.
-   if(confirm('ELN saved. Confirm that these surface treatments have been completed?\n'+names+'\nOK creates native NOMAD processes and updates sample tags. Cancel keeps the ELN draft only.')){
-    for(const event of pending){
-     const entry=await window.ELNNomad.saveTreatment(d,event,activeHolder,window.PdiSampleLifecycle);
-     d=M.markTreatmentSaved(d,event.id,entry.reference);dirty=true;
-     savedEnvelope=await window.ELNNomad.saveDraft(d,activeHolder,savedEnvelope);dirty=false;
-    }
-   }else{say('ELN revision '+savedEnvelope.save_index+' saved. Surface treatment remains pending confirmation.');return;}
+
+  if(next!==d){
+   d=next;
+   dirty=true;
+   commentDrafts=[];
+   prepState=blankPreparation();
   }
-  say('ELN revision '+savedEnvelope.save_index+' saved and verified in NOMAD.');
- }catch(e){say('Save: '+e.message,true);}finally{busy=false;render();}
+
+ }catch(e){
+  say(e.message,true);
+  return;
+ }
+
+ busy=true;
+ render();
+
+ try{
+  await window.ELNNomad.checkGrowthRun(d.growth_run_id);
+
+  await window.ELNNomad.reserveGrowthRun(
+   d.growth_run_id,activeHolder
+  );
+
+  savedEnvelope=await window.ELNNomad.saveDraft(
+   d,activeHolder,savedEnvelope
+  );
+
+  dirty=false;
+
+  say(
+   'ELN revision '+savedEnvelope.save_index+
+   ' saved and verified. Surface treatments remain editable until finalization.'
+  );
+
+ }catch(e){
+  say('Save: '+e.message,true);
+ }finally{
+  busy=false;
+  render();
+ }
 };
 $('saveNomadBottom').onclick=()=>$('saveNomad').onclick();
 function bindingPanel(){
  const p=$('binding');p.replaceChildren();
  if(!live){p.append(el('p','NOMAD configuration unavailable.'));return;}
  const run=el('input');run.placeholder='Growth Run ID (e.g. m84414)';
+ const recentRuns=el('select');
+ recentRuns.id='pdiRecentGrowthRuns';
+ recentRuns.title='Recent Growth Run IDs';
+ recentRuns.setAttribute('aria-label','Recent Growth Run IDs');
+ recentRuns.style.width='auto';
+ recentRuns.style.maxWidth='135px';
+ recentRuns.disabled=true;
+
+ const recentPlaceholder=el('option','Recent IDs');
+ recentPlaceholder.value='';
+ recentRuns.append(recentPlaceholder);
+
+ const newRun=button('New',()=>void allocateNewRun());
+ newRun.type='button';
+ newRun.id='allocateGrowthRun';
+ newRun.disabled=true;
+
+ const runControls=el('div');
+ runControls.style.display='flex';
+ runControls.style.gap='6px';
+ run.style.flex='1';
+ run.style.minWidth='0';
+ runControls.append(run,recentRuns,newRun);
+
+ const registryStatus=el(
+  'p','Checking Growth Run registry…','subtle'
+ );
  const grower=el('input');grower.placeholder='Grower';
  const date=el('input');date.type='date';date.value=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'}).format(new Date());
  const list=el('select');list.disabled=true;
  const status=el('p','Checking available filled holders…','subtle');
  const fields=el('div',null,'fields');
- for(const [name,input] of [['Filled holder',list],['Growth Run ID',run],['Grower',grower],['Date',date]]){
+ for(const [name,input] of [['Filled holder',list],['Growth Run ID',runControls],['Grower',grower],['Date',date]]){
   const l=el('label',name,'field');l.append(input);fields.append(l);
  }
- p.append(fields,status);
+ const target=el('p','Target upload: —','subtle');
+ p.append(fields,status,registryStatus,target);
+ function showTarget(h){
+  const id=h?.target_upload_id||/\/uploads\/([^/]+)\/archive\//.exec(h?.holder_ref||'')?.[1];
+  target.textContent='Target upload: '+(id?(h.target_upload_name?h.target_upload_name+' · ':'')+id:'—');
+ }
  let catalog=[],preview=null,loading=false,applying=false,pendingApply=false;
  const inputs=[list,run,grower,date];
+ let registryReady=false;
+ let autoAllocateNewRun=false;
+
+ function updateNewRunButton(){
+  if(d.state==='closed_nomad'){
+   newRun.disabled=busy||loading||applying;
+   return;
+  }
+  newRun.disabled=
+   busy||loading||applying||view||
+   !M.editable(d)||
+   !registryReady||
+   !list.value;
+ }
+
+ async function refreshGrowthRuns(){
+  recentRuns.disabled=true;
+  registryReady=false;
+  updateNewRunButton();
+
+  try{
+   const result=await window.ELNNomad.listGrowthRuns('m8');
+
+   const placeholder=el(
+    'option','Recent IDs ('+result.recent_ids.length+')'
+   );
+   placeholder.value='';
+   recentRuns.replaceChildren(placeholder);
+
+   for(const id of result.recent_ids){
+    const option=el('option',id);
+    option.value=id;
+    recentRuns.append(option);
+   }
+
+   recentRuns.value='';
+   recentRuns.disabled=!result.recent_ids.length;
+
+   registryReady=result.initialized;
+
+   registryStatus.textContent=result.initialized
+    ?'MBE 8 · Next candidate: '+result.next_candidate
+    :'MBE 8 · Counter not initialized.';
+
+  }catch(e){
+   registryStatus.textContent=
+    'Growth Run registry unavailable: '+e.message;
+  }finally{
+   updateNewRunButton();
+  }
+ }
+
+ async function allocateNewRun(){
+  if(newRun.disabled||busy||loading||applying)return;
+
+  if(d.state==='closed_nomad'){
+   const previousGrower=d.grower||null;
+
+   d=M.blank('');
+   d.grower=previousGrower;
+   d.experiment_date_raw=new Intl.DateTimeFormat(
+    'sv-SE',{timeZone:'Europe/Berlin'}
+   ).format(new Date());
+
+   activeHolder=null;
+   savedEnvelope=null;
+   preview=null;
+   selected=null;
+   commentDrafts=[];
+   prepState=blankPreparation();
+   layerDeleteSession=null;
+   resetFinish();
+
+   dirty=false;
+   view=false;
+   pendingApply=false;
+
+   catalog=[];
+   syncFields();
+   status.textContent='Select a new filled holder.';
+   say('New ELN initialized. Previous experiment remains saved.');
+   render();
+
+   autoAllocateNewRun=true;
+
+   await refreshCatalog();
+   await refreshGrowthRuns();
+
+   if(list.value&&registryReady&&!newRun.disabled){
+    await allocateNewRun();
+   }
+   return;
+  }
+
+  const holderId=list.value;
+  if(!holderId)return;
+
+  const content=
+   !!d.growth_start?.utc||
+   Object.values(d.substrate_parameters||{}).some(v=>v!=null)||
+   ['layers','bep','growth_log','qms',
+    'substrate_preparation'].some(k=>d[k]?.length);
+
+  if(dirty&&(content||savedEnvelope)||
+     pendingComments()||pendingPreparation()){
+   say('Save current ELN changes before allocating a run.',true);
+   return;
+  }
+
+  busy=true;
+  inputs.forEach(x=>x.disabled=true);
+  updateNewRunButton();
+  render();
+
+  let allocated=null;
+
+  try{
+   const available=await window.ELNNomad.listHolders();
+
+   if(!available.some(h=>h.entry_id===holderId))
+    throw Error('Filled Holder is no longer available.');
+
+   const verified=await window.ELNNomad.readHolder(holderId);
+
+   if(idOf(preview)===holderId&&
+      signature(preview)!==signature(verified))
+    throw Error('Holder loadout changed. Select again.');
+
+   allocated=await window.ELNNomad.allocateGrowthRun(
+    verified,'m8'
+   );
+
+   run.value=allocated.growth_run_id;
+
+  }catch(e){
+   say('Growth Run allocation: '+e.message,true);
+  }finally{
+   busy=false;
+   inputs.forEach(x=>x.disabled=false);
+   fillOptions(holderId);
+   updateNewRunButton();
+   render();
+  }
+
+  if(allocated){
+   autoAllocateNewRun=false;
+   await applySelection();
+
+   if(run.value===allocated.growth_run_id){
+    say('Growth Run '+allocated.growth_run_id+
+     ' reserved for selected Filled Holder.');
+   }
+
+   await refreshGrowthRuns();
+  }
+ }
  const idOf=h=>h?.holder_entry_id||null;
  function fillOptions(wanted){
   const blank=el('option','Select filled holder');blank.value='';
@@ -648,12 +1517,28 @@ function bindingPanel(){
   }
   list.value=catalog.some(h=>h.entry_id===wanted)?wanted:'';
   list.disabled=loading||applying||!catalog.length;
+  updateNewRunButton();
  }
  function syncFields(){
   fillOptions(idOf(activeHolder||preview));
+  showTarget(activeHolder||preview);
   run.value=d.growth_run_id||'';grower.value=d.grower||'';
   if(d.experiment_date_raw)date.value=d.experiment_date_raw;
  }
+ syncRecoveredBinding=holder=>{
+  preview=holder;
+
+  if(!catalog.some(h=>h.entry_id===holder.holder_entry_id)){
+   catalog.push({
+    entry_id:holder.holder_entry_id,
+    label:holder.holder_label,
+    upload_id:holder.target_upload_id
+   });
+  }
+
+  syncFields();
+ };
+
  function signature(h){
   return JSON.stringify([...(h.positions||[])].sort((a,b)=>a.position.localeCompare(b.position))
    .map(x=>[x.position,x.usage,x.substrate_ref,x.insert_ref||null]));
@@ -672,7 +1557,8 @@ function bindingPanel(){
    }else syncFields();
    return;
   }
-  const content=!!d.growth_start?.utc||['layers','bep','growth_log','qms','substrate_preparation'].some(k=>d[k]?.length);
+  const content=!!d.growth_start?.utc||
+   Object.values(d.substrate_parameters||{}).some(v=>v!=null)||['layers','bep','growth_log','qms','substrate_preparation'].some(k=>d[k]?.length);
   if((dirty&&(content||savedEnvelope)||pendingComments()||pendingPreparation())&&!confirm('Discard unsaved ELN changes and switch selection?')){
    syncFields();return;
   }
@@ -691,6 +1577,7 @@ function bindingPanel(){
     const verified=await window.ELNNomad.readHolder(c.id);
     if(signature(verified)!==signature(preview))throw Error('Holder loadout changed. Select again.');
     preview=verified;Object.assign(next,verified);
+    await window.ELNNomad.checkGrowthRun(c.run);
     saved=await window.ELNNomad.loadDraft(c.run,verified);
     if(saved){
      next=M.load(saved.document);
@@ -720,10 +1607,22 @@ function bindingPanel(){
    status.textContent=catalog.length+' unassigned filled holder(s).';
    if(!previous&&!view&&catalog.length===1)list.value=catalog[0].entry_id;
   }catch(e){catalog=[];fillOptions(null);status.textContent='Holder check failed: '+e.message;return;}
-  finally{loading=false;list.disabled=!catalog.length;}
+  finally{
+   loading=false;
+   list.disabled=!catalog.length;
+   updateNewRunButton();
+  }
   if(pendingApply||!previous&&!view&&list.value){pendingApply=false;await applySelection();}
  }
- list.onchange=applySelection;
+ list.onchange=async()=>{
+  await applySelection();
+  updateNewRunButton();
+
+  if(autoAllocateNewRun&&list.value&&
+     registryReady&&!newRun.disabled){
+   await allocateNewRun();
+  }
+ };
  for(const input of [run,grower,date])input.onchange=applySelection;
  const refreshVisible=()=>{
   if(document.hidden)return;
@@ -737,6 +1636,7 @@ function bindingPanel(){
   new MutationObserver(refreshVisible).observe(window.frameElement,{attributes:true,attributeFilter:['class','style','hidden']});
  }
  refreshCatalog();
+ refreshGrowthRuns();
 }
 bindingPanel();
 render();

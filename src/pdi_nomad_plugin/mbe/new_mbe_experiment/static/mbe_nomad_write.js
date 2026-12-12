@@ -132,6 +132,133 @@
             return writeNewArchive(uploadId, filename, data);
         }
 
+        async function ensureExperiment(
+            uploadId, filename, experiment,
+            filledReference, timestamp
+        ) {
+            if (
+                experiment.m_def !== EXP ||
+                experiment.samples !== undefined ||
+                experiment.start_time !== undefined ||
+                experiment.end_time !== undefined ||
+                experiment.datetime !== undefined
+            ) {
+                throw new Error('Invalid ELN experiment data');
+            }
+
+            if (
+                !/^m[0-9]+$/i.test(experiment.lab_id) ||
+                filename !== experiment.lab_id+'_mbe_exp.archive.json'
+            ) {
+                throw new Error('Experiment filename mismatch');
+            }
+
+            if (!Number.isFinite(Date.parse(timestamp))) {
+                throw new Error('Invalid experiment creation timestamp');
+            }
+
+            const holder = refIdentity({
+                reference:filledReference
+            });
+
+            if (!holder || holder.uploadId !== uploadId) {
+                throw new Error('Filled Holder upload mismatch');
+            }
+
+            const data = Object.assign({},experiment,{
+                datetime:timestamp,
+                substrate_holder:{reference:filledReference}
+            });
+
+            const entryId = await entryIdForFile(uploadId,filename);
+
+            const path = apiBase+'/uploads/'+
+                encodeURIComponent(uploadId)+'/raw/'+
+                encodeURIComponent(filename);
+
+            async function verifyRaw() {
+                const response = await fetcher(path,{
+                    cache:'no-store'
+                });
+
+                if(response.status===404)return false;
+
+                if(!response.ok){
+                    await responseError(
+                        response,'Cannot verify experiment raw archive'
+                    );
+                }
+
+                const raw=await response.json();
+
+                function canonical(value){
+                    if(Array.isArray(value))
+                        return value.map(canonical);
+
+                    if(value && typeof value==='object'){
+                        return Object.fromEntries(
+                            Object.keys(value).sort().map(
+                                key=>[key,canonical(value[key])]
+                            )
+                        );
+                    }
+
+                    return value;
+                }
+
+                if(
+                    JSON.stringify(canonical(raw.data))!==
+                    JSON.stringify(canonical(data))
+                ){
+                    throw new Error(
+                        'Existing experiment raw archive conflicts with frozen ELN plan'
+                    );
+                }
+
+                return true;
+            }
+
+            if(!(await verifyRaw())){
+                try{
+                    await writeNewArchive(
+                        uploadId,filename,data
+                    );
+                }catch(error){
+                    // A request may have succeeded before its
+                    // response was lost. Never overwrite.
+                    if(!(await verifyRaw()))throw error;
+                }
+            }
+
+            if(!(await verifyRaw())){
+                throw new Error('Experiment raw archive missing');
+            }
+
+            const archive=await waitForArchive(entryId,EXP);
+
+            const actual=refIdentity(
+                archive.data.substrate_holder
+            );
+
+            if(
+                archive.data.lab_id!==experiment.lab_id ||
+                !actual ||
+                actual.entryId!==holder.entryId ||
+                actual.uploadId!==holder.uploadId
+            ){
+                throw new Error(
+                    'Processed experiment identity mismatch'
+                );
+            }
+
+            return {
+                uploadId,
+                entryId,
+                filename,
+                reference:ref(uploadId,entryId)
+            };
+        }
+
         async function fillFilm(entryId, expected, model) {
             const before = await waitForArchive(entryId,FILM);
             if (before.data.lab_id !== expected.lab_id) {
@@ -139,7 +266,7 @@
             }
 
             const edits = [];
-            for (const k of ['geometry','components','description']) {
+            for (const k of ['geometry','components','description','dopants']) {
                 if (
                     expected[k] === undefined ||
                     model.includesFields(before.data[k],expected[k])
@@ -195,7 +322,7 @@
             for (let i=0;i<20;i++) {
                 const after = await getArchive(entryId);
                 if (
-                    ['geometry','components','description'].every(
+                    ['geometry','components','description','dopants'].every(
                         k=>expected[k]===undefined ||
                             model.includesFields(after.data[k],expected[k])
                     )
@@ -233,6 +360,7 @@
                 }
 
                 let layerElements = [];
+                let compositionSpecified = false;
 
                 for (let attempt = 0; attempt < 30; attempt++) {
                     const film = await waitForArchive(
@@ -244,11 +372,17 @@
                     ).map(item => item && item.element)
                      .filter(Boolean);
 
-                    if (layerElements.length) break;
+                    compositionSpecified = Boolean(
+                        film.data.components?.length
+                    );
+
+                    if (layerElements.length || !compositionSpecified)
+                        break;
+
                     await wait(500);
                 }
 
-                if (!layerElements.length) {
+                if (compositionSpecified && !layerElements.length) {
                     throw new Error(
                         'Layer composition not normalized: ' +
                         (layer.name || identity.entryId)
@@ -262,11 +396,15 @@
                 }
             }
 
-            const sameElements = (actual, expected) =>
-                Array.isArray(actual) &&
-                actual.length === expected.length &&
-                new Set(actual).size === expected.length &&
-                actual.every(e => expected.includes(e));
+            const sameElements = (actual, expected) => {
+                if (actual == null && expected.length === 0)
+                    return true;
+
+                return Array.isArray(actual) &&
+                    actual.length === expected.length &&
+                    new Set(actual).size === expected.length &&
+                    actual.every(e => expected.includes(e));
+            };
 
             const sourceElements = archive =>
                 (archive.data.elemental_composition || [])
@@ -407,8 +545,22 @@
                 const identity = refIdentity(sample);
                 if (!identity) throw new Error('Experiment sample has an invalid stack reference');
                 const stack = await waitForArchive(identity.entryId, STACK);
-                stacks.set(stack.data.lab_id || stack.data.name, {identity, stack});
+                const stackId=stack.data.lab_id || stack.data.name;
+
+                if(stacks.has(stackId)){
+                    throw new Error(
+                        'Duplicate normalized stack: '+stackId
+                    );
+                }
+
+                stacks.set(stackId,{identity,stack});
             }
+            if(stacks.size!==plans.length){
+                throw new Error(
+                    'Normalized stack count differs from layer plan'
+                );
+            }
+
             const results = [];
             for (const plan of plans) {
                 const found = stacks.get(plan.stack_id);
@@ -452,6 +604,12 @@
                 await ensureGrowthParent(found.identity.entryId, input, substrate);
 
                 const firstRef=refIdentity(mandatory);
+
+                if(firstRef.uploadId!==uploadId){
+                    throw new Error(
+                        'Mandatory layer is in a different upload'
+                    );
+                }
                 const first=model.filmData(
                     {
                         m_def:FILM,
@@ -482,11 +640,87 @@
                 }
                 if (additions.length) await editStack(found.identity.entryId, additions);
                 await syncStackFilmElements(found.identity.entryId);
-                results.push({stack: plan.stack_id, extraLayers: additions.length});
+                const verified=await waitForArchive(
+                    found.identity.entryId,STACK
+                );
+
+                const actualLayers=verified.data.layers||[];
+
+                const expectedLayers=[
+                    {
+                        name:plan.mandatory_layer_1,
+                        uploadId:firstRef.uploadId,
+                        entryId:firstRef.entryId
+                    },
+                    ...additions
+                ];
+
+                // Inherited layers may precede the current growth.
+                // New layers must form the final contiguous block.
+                const firstExpectedIndex =
+                    actualLayers.length - expectedLayers.length;
+
+                if (firstExpectedIndex < 0) {
+                    throw new Error(
+                        'Physical stack has too few layers'
+                    );
+                }
+
+                const layerRefs = [];
+                let previousIndex = firstExpectedIndex - 1;
+
+                for(const expected of expectedLayers){
+                    const matches=actualLayers
+                        .map((row,index)=>({
+                            row,index,
+                            identity:refIdentity(row)
+                        }))
+                        .filter(item=>
+                            item.identity &&
+                            item.identity.uploadId===expected.uploadId &&
+                            item.identity.entryId===expected.entryId
+                        );
+
+                    if(
+                        matches.length!==1 ||
+                        matches[0].index !== previousIndex + 1
+                    ){
+                        throw new Error(
+                            'Layer reference or order mismatch: '+
+                            expected.name
+                        );
+                    }
+
+                    previousIndex=matches[0].index;
+
+                    const film=await waitForArchive(
+                        expected.entryId,FILM
+                    );
+
+                    if(film.data.lab_id!==expected.name){
+                        throw new Error(
+                            'Verified layer identity mismatch'
+                        );
+                    }
+
+                    layerRefs.push(
+                        ref(expected.uploadId,expected.entryId)
+                    );
+                }
+
+                results.push({
+                    stack:plan.stack_id,
+                    extraLayers:additions.length,
+                    stack_id:plan.stack_id,
+                    stack_ref:ref(
+                        uploadId,found.identity.entryId
+                    ),
+                    layer_refs:layerRefs
+                });
             }
             return results;
         }
-        return {getArchive, writeNewArchive, createFilled, createExperiment, addExtraLayers, editStack, ensureGrowthParent};
+        return {getArchive, writeNewArchive, createFilled, createExperiment, ensureExperiment, addExtraLayers, editStack, ensureGrowthParent};
     }
     return {createClient, ref, refIdentity};
 });

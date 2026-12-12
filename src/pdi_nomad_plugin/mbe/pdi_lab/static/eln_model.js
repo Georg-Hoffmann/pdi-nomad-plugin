@@ -6,7 +6,7 @@ const now=()=>new Date().toISOString();
 const editable=d=>d.format_version===VERSION&&['draft','running'].includes(d.state);
 const lists=['positions','layers','growth_log','bep','qms','substrate_preparation'];
 function blank(run=''){
- return {format_version:VERSION,growth_run_id:run,experiment_ref:null,revision:0,state:'draft',grower:null,holder_label:null,holder_ref:null,positions:[],layers:[],growth_log:[],bep:[],qms:[],substrate_preparation:[]};
+ return {format_version:VERSION,growth_run_id:run,experiment_ref:null,revision:0,state:'draft',grower:null,holder_label:null,holder_ref:null,positions:[],substrate_parameters:{rotation_rpm:null,angle_deg:null},layers:[],growth_log:[],bep:[],qms:[],substrate_preparation:[]};
 }
 function load(input){
  const d=clone(input);
@@ -132,6 +132,8 @@ function setBepRef(d,lid,bid,checked){
  return upsert(d,'layers',{id:lid,bep_refs:[...refs]});
 }
 function reopenLocal(d){
+ if(['finalizing','closed_nomad'].includes(d.state))
+  throw Error('Native finalization cannot be reopened as a local draft');
  if(d.format_version!==VERSION)throw Error('Unbekannte Version');
  if(editable(d))return d;
  const n=clone(d);n.state='draft';n.revision++;return n;
@@ -218,6 +220,55 @@ function saveTreatmentDraft(d,recipe,parameters={}){
  n.substrate_preparation.at(-1).treatment_format_version=3;
  return n;
 }
+function updateTreatmentDraft(d,eventId,recipe,parameters={}){
+ if(!editable(d))throw Error('ELN is read-only');
+
+ const old=d.substrate_preparation?.find(e=>e.id===eventId);
+
+ if(!old)throw Error('Unknown surface treatment');
+
+ if(old.process_ref||old.status!=='documented_local')
+  throw Error('Native surface treatments cannot be edited');
+
+ if(old.treatment_format_version!==3)
+  throw Error('Historical treatment format cannot be edited');
+
+ const n=saveTreatmentDraft(d,recipe,parameters);
+ const updated=n.substrate_preparation.pop();
+
+ const index=n.substrate_preparation.findIndex(e=>e.id===eventId);
+
+ n.substrate_preparation[index]={
+  ...clone(old),
+  recipe:updated.recipe,
+  parameters:updated.parameters,
+  recipe_parameters:updated.recipe_parameters,
+  treatment_format_version:updated.treatment_format_version,
+  updated_at:now()
+ };
+
+ return n;
+}
+
+function removeTreatmentDraft(d,eventId){
+ if(!editable(d))throw Error('ELN is read-only');
+
+ const event=d.substrate_preparation?.find(e=>e.id===eventId);
+
+ if(!event)throw Error('Unknown surface treatment');
+
+ if(event.process_ref||event.status!=='documented_local')
+  throw Error('Native surface treatments cannot be deleted');
+
+ const n=edit(d);
+
+ n.substrate_preparation=n.substrate_preparation.filter(
+  e=>e.id!==eventId
+ );
+
+ return n;
+}
+
 function markTreatmentSaved(d,eventId,reference){
  const n=edit(d),event=n.substrate_preparation?.find(x=>x.id===eventId);
  if(!event||!reference)throw Error('Unknown treatment or process reference');
@@ -226,7 +277,6 @@ function markTreatmentSaved(d,eventId,reference){
 }
 function reviewFinish(d){
  if(!editable(d))throw Error('Schreibgeschützt');
- if(d.layers.some(l=>l.status==='growing'))throw Error('Laufende Layer zuerst abschließen oder abbrechen');
  // Snapshot includes unknown fields: even a change without a revision bump
  // invalidates confirmation. No changes are made during review.
  return Object.freeze({snapshot:JSON.stringify(d),run:d.growth_run_id,revision:d.revision,
@@ -240,5 +290,5 @@ function finishReviewed(d,review,acknowledged){
  if(acknowledged!==true||!review||review.snapshot!==JSON.stringify(d))throw Error('Bestätigung fehlt oder Entwurf wurde verändert. Bitte erneut prüfen.');
  return finish(d);
 }
-return {VERSION,blank,load,editable,upsert,addLayer,removeLayer,elementColor,compositionElements,compositionColor,durationParts,durationSeconds,layerState,addComment,addBep,setBepRef,reopenLocal,treatmentTargets,recipeNominal,treatmentParameters,recordTreatment,saveTreatmentDraft,markTreatmentSaved,reviewFinish,finishReviewed,finish,clone};
+return {VERSION,blank,load,editable,upsert,addLayer,removeLayer,elementColor,compositionElements,compositionColor,durationParts,durationSeconds,layerState,addComment,addBep,setBepRef,reopenLocal,treatmentTargets,recipeNominal,treatmentParameters,recordTreatment,saveTreatmentDraft,updateTreatmentDraft,removeTreatmentDraft,markTreatmentSaved,reviewFinish,finishReviewed,finish,clone};
 });

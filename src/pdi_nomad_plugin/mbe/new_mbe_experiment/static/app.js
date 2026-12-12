@@ -29,11 +29,8 @@ function nomadApiBase() {
 
 
 const experimentState = {
-    growthRunId: '',
     holder: null,
-    positions: {},
-    // UI planning data. This is not a new NOMAD metainfo quantity.
-    nominalLayers: [{composition: '', thicknessNm: '', dopant: '', notes: ''}]
+    positions: {}
 };
 
 // Layer 1 is mandatory. The unmodified ExperimentMbePDI normalizer creates it.
@@ -2195,276 +2192,6 @@ function addTreatmentToQueue() {
 
 
 
-function validateNominalLayers() {
-    const list=experimentState.nominalLayers;
-    if (!Array.isArray(list) || !list.length) {
-        throw new Error('Layer 1 is mandatory.');
-    }
-
-    const model=window.NomadMbeDrafts;
-    return list.map((layer,index)=>{
-        const composition=String(layer.composition||'').trim();
-        try {
-            model.checkFormula(composition);
-        } catch(e) {
-            throw new Error('Layer '+(index+1)+': '+e.message);
-        }
-
-        const thickness=Number(layer.thicknessNm);
-        if (
-            !String(layer.thicknessNm??'').trim() ||
-            !Number.isFinite(thickness) || thickness<=0
-        ) {
-            throw new Error(
-                'Layer '+(index+1)+': thickness must be positive (nm).'
-            );
-        }
-
-        const dopant=String(layer.dopant||'').trim();
-        const dopantValue=String(layer.dopantValue??'').trim();
-        const dopantUnit=String(layer.dopantUnit||'');
-
-        const out={
-            number:index+1,
-            composition,
-            thicknessNm:thickness,
-            dopant,
-            dopantValue,
-            dopantUnit,
-            notes:String(layer.notes||'').trim(),
-            creation:index===0
-                ?'original-ExperimentMbePDI-normalizer'
-                :'post-normalization'
-        };
-
-        if (
-            dopantValue &&
-            (!dopant || !dopantUnit ||
-            !Number.isFinite(+dopantValue) ||
-            +dopantValue<=0)
-        ) {
-            throw new Error(
-                'Layer '+(index+1)+': invalid doping value/unit.'
-            );
-        }
-
-        // Validate chemical and doping data before saving anything.
-        model.filmData(
-            {
-                m_def:'pdi_nomad_plugin.mbe.materials.ThinFilmMbe',
-                name:'validation',
-                lab_id:'validation'
-            },
-            {
-                m_def:'nomad_material_processing.general.RectangleCuboid',
-                length:1,
-                width:1
-            },
-            out
-        );
-        return out;
-    });
-}
-
-function renderNominalLayers() {
-    const container=document.getElementById('layerStackList');
-    if (!container) return;
-    container.replaceChildren();
-
-    const presets=window.NomadMbeDrafts.PRESETS;
-    const refresh=()=>{
-        updateNominalLayerPreview();
-        updateStatePreview();
-    };
-
-    experimentState.nominalLayers.forEach((layer,index)=>{
-        const card=document.createElement('div');
-        card.className='layer-card';
-
-        const header=document.createElement('div');
-        header.className='layer-card-header';
-        const title=document.createElement('strong');
-        title.textContent='Layer '+(index+1)+
-            (index===0
-                ? ' — mandatory (PDI normalizer)'
-                : ' — optional');
-        header.appendChild(title);
-
-        if (index>0) {
-            const remove=document.createElement('button');
-            remove.type='button';
-            remove.className='secondary layer-remove-button';
-            remove.textContent='Remove';
-            remove.addEventListener('click',()=>{
-                experimentState.nominalLayers.splice(index,1);
-                renderNominalLayers();
-                refresh();
-            });
-            header.appendChild(remove);
-        }
-        card.appendChild(header);
-
-        const label=document.createElement('label');
-        label.textContent='Nominal composition / formula';
-        const select=document.createElement('select');
-
-        for (const [value,name] of [
-            ['','Choose formula'],
-            ...presets.map(x=>[x,x]),
-            ['__other__','Other — custom formula']
-        ]) {
-            const option=document.createElement('option');
-            option.value=value;
-            option.textContent=name;
-            select.appendChild(option);
-        }
-
-        const current=String(layer.composition||'').trim();
-        select.value=!current
-            ? ''
-            : presets.includes(current) && !layer.compositionOther
-                ? current
-                : '__other__';
-        label.appendChild(select);
-
-        const custom=document.createElement('input');
-        custom.type='text';
-        custom.placeholder='e.g. SrTiO3, La0.7Sr0.3MnO3';
-        custom.value=select.value==='__other__'?current:'';
-        custom.style.display=
-            select.value==='__other__'?'':'none';
-
-        const feedback=document.createElement('small');
-
-        function check() {
-            try {
-                window.NomadMbeDrafts.checkFormula(layer.composition);
-                feedback.textContent='';
-            } catch(e) {
-                feedback.textContent=e.message;
-            }
-        }
-
-        select.addEventListener('change',()=>{
-            layer.compositionOther=select.value==='__other__';
-            layer.composition=layer.compositionOther
-                ? custom.value
-                : select.value;
-            custom.style.display=layer.compositionOther?'':'none';
-            check();
-            refresh();
-        });
-
-        custom.addEventListener('input',()=>{
-            layer.composition=custom.value;
-            check();
-            refresh();
-        });
-
-        label.appendChild(custom);
-        label.appendChild(feedback);
-        card.appendChild(label);
-
-        for (const [key,text,type,placeholder] of [
-            ['thicknessNm','Nominal thickness (nm)','number','e.g. 20'],
-            ['dopant','Dopant element (optional)','text','e.g. La'],
-            ['dopantValue','Nominal dopant concentration (optional)','text','e.g. 1e19']
-        ]) {
-            const field=document.createElement('label');
-            field.textContent=text;
-            const input=document.createElement('input');
-            input.type=type;
-            input.placeholder=placeholder;
-            if (type==='number') input.step='any';
-            input.value=layer[key]??'';
-            input.addEventListener('input',()=>{
-                layer[key]=input.value;
-                refresh();
-            });
-            field.appendChild(input);
-            card.appendChild(field);
-        }
-
-        const unitLabel=document.createElement('label');
-        unitLabel.textContent='Nominal doping unit';
-        const unit=document.createElement('select');
-
-        for (const [value,text] of [
-            ['','Not specified'],
-            ['cm^-3','Nominal concentration (cm⁻³)'],
-            ['at.%','Nominal atomic fraction (at.%)'],
-            ['mol.%','Nominal molar fraction (mol.%)']
-        ]) {
-            const option=document.createElement('option');
-            option.value=value;
-            option.textContent=text;
-            unit.appendChild(option);
-        }
-
-        unit.value=layer.dopantUnit||'';
-        unit.addEventListener('change',()=>{
-            layer.dopantUnit=unit.value;
-            refresh();
-        });
-
-        unitLabel.appendChild(unit);
-        card.appendChild(unitLabel);
-
-        const notesLabel = document.createElement('label');
-        notesLabel.textContent = 'Growth notes (optional)';
-
-        const notesInput = document.createElement('input');
-        notesInput.type = 'text';
-        notesInput.value = layer.notes || '';
-        notesInput.addEventListener('input', () => {
-            layer.notes = notesInput.value;
-            refresh();
-        });
-
-        notesLabel.appendChild(notesInput);
-        card.appendChild(notesLabel);
-        container.appendChild(card);
-    });
-
-    updateNominalLayerPreview();
-}
-
-function updateNominalLayerPreview() {
-    const preview = document.getElementById('layerStackPreview');
-    if (!preview) return;
-    preview.replaceChildren();
-    experimentState.nominalLayers.forEach(function(layer, index) {
-        const row = document.createElement('div');
-        row.className = 'layer-preview-row';
-        row.textContent = 'Layer ' + (index + 1) + ': ' +
-            (layer.composition.trim() || 'composition not specified') +
-            (String(layer.thicknessNm).trim() ? ' · ' + layer.thicknessNm + ' nm' : '') +
-            (index === 0 ? ' · automatically created' : ' · post-normalization');
-        preview.appendChild(row);
-    });
-}
-
-function addNominalLayer() {
-    experimentState.nominalLayers.push({
-        composition: '', thicknessNm: '', dopant: '', notes: ''
-    });
-    renderNominalLayers();
-    updateStatePreview();
-}
-
-function updateGrowthRunId() {
-
-    experimentState.growthRunId =
-        document
-            .getElementById('growthRunId')
-            .value
-            .trim();
-
-    updateCombinedId();
-    updateStatePreview();
-}
-
-
 async function loadHolderArchive(entryId) {
 
     const response = await fetch(
@@ -3643,8 +3370,6 @@ async function selectHolder() {
         experimentState.currentFilledDirty =
             false;
 
-        experimentState.experimentSaved =
-            false;
 
         document
             .getElementById(
@@ -3669,7 +3394,6 @@ async function selectHolder() {
             .style.display =
             'none';
 
-        updateCombinedId();
         updateStatePreview();
 
     } catch (error) {
@@ -4796,9 +4520,6 @@ async function saveFilledHolderToNomad() {
     if (button) button.disabled = true;
     try {
         const uploadId = selectedWritableUpload();
-        if (experimentState.savedExperiment) {
-            throw new Error('Experiment already created. Start a new experiment for a new holder loadout.');
-        }
         // Refresh NOMAD occupancy before creating a new Filled Holder.
         await loadHolderCatalogV2();
         const freshSamples = await PdiSampleLifecycle.load(nomadApiBase());
@@ -4839,7 +4560,7 @@ async function saveFilledHolderToNomad() {
         // Build only from unchanged original PDI classes. A temporary ID is used
         // exclusively for constructing the filled section, never saved to NOMAD.
         const draftState = Object.assign({}, experimentState, {
-            growthRunId: experimentState.growthRunId || '_holder_only'
+            growthRunId: '_holder_only'
         });
         const draft = window.NomadMbeDrafts.build(
             draftState, [{}], nomadArchiveReference, xyForFilledHolderPosition
@@ -5308,173 +5029,6 @@ async function confirmedFilledHolderForExperiment(uploadId) {
     return filled;
 }
 
-async function saveExperimentToNomad() {
-    const button = document.getElementById('saveExperimentButton');
-    const status = document.getElementById('experimentSaveStatus');
-
-    function setExperimentSaveStatus(kind, message) {
-        if (!status) return;
-
-        const themes = {
-            pending: {
-                background: '#f3f4f6',
-                foreground: '#374151',
-                border: '#9ca3af',
-                symbol: '…'
-            },
-            success: {
-                background: '#dcfce7',
-                foreground: '#14532d',
-                border: '#22c55e',
-                symbol: '✓'
-            },
-            error: {
-                background: '#fee2e2',
-                foreground: '#991b1b',
-                border: '#ef4444',
-                symbol: '✕'
-            }
-        };
-
-        const theme = themes[kind];
-        if (!theme) throw new Error('Invalid save status: ' + kind);
-
-        status.textContent = theme.symbol + '  ' + message;
-        status.style.backgroundColor = theme.background;
-        status.style.color = theme.foreground;
-        status.style.border = '2px solid ' + theme.border;
-        status.style.borderRadius = '6px';
-        status.style.padding = '12px 16px';
-        status.style.marginTop = '12px';
-        status.style.fontWeight = '600';
-        status.style.lineHeight = '1.5';
-
-        status.setAttribute('data-save-state', kind);
-        status.setAttribute(
-            'role', kind === 'error' ? 'alert' : 'status'
-        );
-        status.setAttribute(
-            'aria-live', kind === 'error' ? 'assertive' : 'polite'
-        );
-    }
-
-    if (button) button.disabled = true;
-    setExperimentSaveStatus('pending', 'Saving MBE experiment...');
-    try {
-        const uploadId = selectedWritableUpload();
-        const filled =
-            await confirmedFilledHolderForExperiment(uploadId);
-        const processingHistory = await captureProcessingHistory(
-            filled, newMbeWriter()
-        );
-        if (!experimentState.savedExperiment) {
-            const fresh = await PdiSampleLifecycle.load(nomadApiBase());
-            for (const record of processingHistory) {
-                const sample = fresh.byId.get(record.id);
-                if (!sample || !fresh.available(sample))
-                    throw new Error('Sample already superseded or unavailable: ' + record.id);
-                if (record.schema === PdiSampleLifecycle.STACK &&
-                    !fresh.byId.has(PdiSampleLifecycle.refId(sample.data.substrate)))
-                    throw new Error('Thin Film Stack has no accessible underlying substrate: ' + record.id);
-            }
-        }
-        const layers = validateNominalLayers();
-        const draft = window.NomadMbeDrafts.build(
-            experimentState, layers, nomadArchiveReference, xyForFilledHolderPosition
-        );
-        const growthId = experimentState.growthRunId.trim();
-        const snapshot = JSON.stringify(draft.post_normalization_plan);
-        const saved = experimentState.savedExperiment;
-        let experiment;
-        const writer = newMbeWriter();
-        if (saved) {
-            if (saved.uploadId !== uploadId || saved.growthId !== growthId ||
-                saved.snapshot !== snapshot || saved.filledReference !== filled.reference) {
-                throw new Error('Experiment already created with different data. Original archives will not be overwritten.');
-            }
-            experiment = saved;
-        } else {
-            const filename = experimentSafePart(growthId) + '_mbe_exp.archive.json';
-            setExperimentSaveStatus(
-                'pending',
-                'Creating ExperimentMbePDI; original normalizer will create Layer 1...'
-            );
-            // Original ExperimentMbePDI.description is a verified original
-            // quantity. Preserve nominal layer metadata as descriptive text
-            // without inventing typed metainfo fields or modifying normalizers.
-            const experimentData = Object.assign({}, draft.original_sections.mbe);
-            experimentData.description = 'Nominal layer plan (all occupied positions):\n' +
-                layers.map(function(layer) {
-                    return 'Layer ' + layer.number + ': ' + (layer.composition || 'unspecified') +
-                        (layer.thicknessNm === null ? '' : ', ' + layer.thicknessNm + ' nm') +
-                        (layer.dopant ? ', dopant ' + layer.dopant : '') +
-                        (layer.notes ? ', notes: ' + layer.notes : '');
-                }).join('\n');
-            experiment = await writer.createExperiment(
-                uploadId, filename, experimentData, filled.reference
-            );
-            experiment.growthId = growthId;
-            experiment.snapshot = snapshot;
-            experiment.filledReference = filled.reference;
-            experimentState.savedExperiment = experiment;
-        }
-        setExperimentSaveStatus(
-            'pending',
-            'Verifying original Layer 1 and connecting optional layers...'
-        );
-        const result = await writer.addExtraLayers(
-            uploadId, experiment.entryId, draft.post_normalization_plan
-        );
-
-        await preserveProcessingHistory(
-            processingHistory, writer
-        );
-
-        // Experiment saved: mark the historical Filled Holder grown.
-        // Preserve its name, lab_id, references and geometry.
-        await markFilledHolderGrownInNomad(filled, writer);
-
-        // Update the current state of the physical holder separately.
-        await setPhysicalHolderWorkflowStatus('grown');
-        experimentState.experimentSaved = true;
-        document.getElementById('startNewExperimentButton').style.display = '';
-        const count = result.reduce((n, item) => n + item.extraLayers, 0);
-        setExperimentSaveStatus(
-            'success',
-            'Saved and verified experiment. ' + result.length +
-                ' stack(s), ' + count + ' optional layer reference(s).'
-        );
-
-        // Automatically prepare the next experiment only after verified success.
-        try {
-            await startNewExperiment();
-            setExperimentSaveStatus(
-                'success',
-                'Experiment saved and verified. Ready for the next experiment.'
-            );
-        } catch (refreshError) {
-            document.getElementById('startNewExperimentButton').style.display = '';
-            setExperimentSaveStatus(
-                'success',
-                'Experiment saved and verified. Catalog refresh failed: ' +
-                refreshError.message + '. Retry Start new experiment.'
-            );
-        }
-
-    } catch (error) {
-        setExperimentSaveStatus(
-            'error',
-            'Experiment save incomplete: ' + error.message +
-                (experimentState.savedExperiment
-                    ? ' Experiment entry exists; retry to resume, do not create a duplicate.'
-                    : ' No experiment entry was confirmed.')
-        );
-    } finally {
-        if (button) button.disabled = false;
-    }
-}
-
-
 async function emptyCurrentHolder() {
     const status = document.getElementById('filledHolderSaveStatus');
     const button = document.getElementById('emptyHolderButton');
@@ -5585,104 +5139,19 @@ function resetHolderSelection(clearSelect) {
     document.getElementById('substratePicker').style.display = 'none';
     const wrap = document.getElementById('holderImageWrap');
     if (wrap) wrap.style.display = 'none';
-    updateCombinedId();
     updateStatePreview();
     renderTreatmentHistory();
 }
 
 
-async function startNewExperiment() {
-    const targetUpload = document.getElementById('targetUpload').value;
-    experimentState.growthRunId = '';
-    experimentState.nominalLayers = [{composition: '', thicknessNm: '', dopant: '', notes: ''}];
-    renderNominalLayers();
-    experimentState.experimentSaved = false;
-    experimentState.savedFilledHolder = null;
-    experimentState.savedExperiment = null;
-    document.getElementById('growthRunId').value = '';
-    document.getElementById('experimentSaveStatus').textContent = 'Configure the next experiment.';
-    document.getElementById('filledHolderSaveStatus').textContent =
-        'No holder loadout saved for this new experiment.';
-    document.getElementById('startNewExperimentButton').style.display = 'none';
-    resetHolderSelection(true);
-    await Promise.all([initialiseHolderSelect(), refreshSubstrateData()]);
-    if (targetUpload) document.getElementById('targetUpload').value = targetUpload;
-}
-
-
-function updateCombinedId() {
-    const element = document.getElementById('combinedId');
-    if (experimentState.growthRunId && experimentState.holder) {
-        element.textContent = experimentState.growthRunId + '@' + experimentState.holder.id;
-    } else {
-        element.textContent = '—';
-    }
-}
-
-
-function downloadLocalMbeDraft() {
-    const status = document.getElementById('experimentSaveStatus');
-    try {
-        const draft = window.NomadMbeDrafts.build(
-            experimentState, validateNominalLayers(), nomadArchiveReference,
-            xyForFilledHolderPosition
-        );
-        const filename = experimentSafePart(experimentState.growthRunId || 'MBE') +
-            '_LOCAL_DRAFT_NOT_NOMAD_ENTRY.json';
-        const blob = new Blob([JSON.stringify(draft, null, 2)],
-            {type: 'application/json'});
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = filename;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        URL.revokeObjectURL(url);
-        if (status) status.textContent =
-            'Local draft exported. This is NOT a NOMAD archive and nothing was uploaded.';
-    } catch (error) {
-        if (status) status.textContent = 'Draft export failed: ' + error.message;
-    }
-}
-
-
-function configureOriginalSchemaWriteSafety() {
-    // The original PDI EntryData classes have been verified. Keep the explicit
-    // save actions enabled; each verifies the response before advancing.
-    for (const id of ['saveFilledHolderButton', 'saveExperimentButton']) {
-        const button = document.getElementById(id);
-        if (button) button.disabled = false;
-    }
-    const filled = document.getElementById('filledHolderSaveStatus');
-    const experiment = document.getElementById('experimentSaveStatus');
-    if (filled) filled.textContent = 'Choose a writable upload and save this loadout.';
-    if (experiment) experiment.textContent =
-        'Save the filled holder first. Layer 1 comes from the original normalizer; optional layers are linked afterwards.';
-}
-
 async function initialiseWorkflowV2() {
-    configureOriginalSchemaWriteSafety();
-    renderNominalLayers();
+    const filled = document.getElementById('filledHolderSaveStatus');
+    if (filled) filled.textContent =
+        'Choose a writable upload and save this loadout.';
     installTargetUploadPersistence();
 
     await loadUploads();
     restoreTargetUploadSelection();
-
-    /*
-     * Growth Run IDs are never persisted between
-     * completed/reloaded experiment sessions.
-     */
-    experimentState.growthRunId = '';
-
-    const growthInput =
-        document.getElementById(
-            'growthRunId'
-        );
-
-    if (growthInput) {
-        growthInput.value = '';
-    }
 
     initialiseSubstrateFilterEvents();
 
@@ -5692,7 +5161,6 @@ async function initialiseWorkflowV2() {
         initialiseHolderSelect(),
     ]);
 
-    updateCombinedId();
     updateStatePreview();
 }
 

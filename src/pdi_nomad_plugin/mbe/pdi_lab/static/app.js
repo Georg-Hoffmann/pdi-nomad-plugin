@@ -33,14 +33,14 @@ const apps = {
         url: base + '/dashboards/processing/'
     },
     experiment: {
-        title: 'New MBE Experiment',
+        title: 'Holder Loading',
         step: '04',
         accent: '#9460B5',
         accentSoft: '#E7D7F0',
         url: base + '/dashboards/new-mbe-experiment/'
     },
     eln: {
-        title: 'Electronic Lab Notebook', step: '05',
+        title: 'New MBE Experiment', step: '05',
         accent: '#604475', accentSoft: '#F1E9F7',
         url: base + '/dashboards/pdi-lab/eln'
     },
