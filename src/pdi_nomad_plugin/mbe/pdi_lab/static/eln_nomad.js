@@ -98,6 +98,65 @@ function client(base,fetcher){
   throw Error('Catalog pagination incomplete');
  }
 
+
+ async function listRecentExperiments(limit=20){
+  const entries=new Map();
+  const seen=new Set();
+  let cursor=null;
+
+  for(let page=0;page<1000;page++){
+   const pagination={
+    page_size:50,
+    order_by:'entry_create_time',
+    order:'desc'
+   };
+
+   if(cursor!==null)pagination.page_after_value=cursor;
+
+   const response=await request('/entries/archive/query',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({
+     owner:'visible',
+     query:{
+      'section_defs.definition_qualified_name':
+       'pdi_nomad_plugin.mbe.processes.ExperimentMbePDI'
+     },
+     pagination,
+     required:{data:{lab_id:'*',name:'*'}}
+    })
+   });
+
+   if(!Array.isArray(response.data))
+    throw Error('Invalid experiment search response');
+
+   for(const entry of response.data){
+    const data=entry.archive?.data;
+    const run=String(data?.lab_id||data?.name||'').trim();
+    const id=entry.entry_id;
+
+    if(!/^m8[0-9]+$/i.test(run)||!id)continue;
+
+    entries.set(id,{entry_id:id,run});
+
+    if(entries.size>=limit)
+     return [...entries.values()];
+   }
+
+   const next=response.pagination?.next_page_after_value;
+
+   if(!next)return [...entries.values()];
+
+   if(seen.has(String(next)))
+    throw Error('Experiment pagination failed');
+
+   seen.add(String(next));
+   cursor=next;
+  }
+
+  throw Error('Experiment search incomplete');
+ }
+
  async function checkGrowthRun(run){
   const id=String(run||'').trim().toLowerCase();
   if(!/^m[0-9]+$/.test(id)){
@@ -583,6 +642,50 @@ function client(base,fetcher){
    throw Error('ELN file identity mismatch: '+filename);
   return v;
  }
+
+ async function readExperimentELN(entryId){
+  if(typeof entryId!=='string'||!entryId.trim())
+   throw Error('Experiment entry ID required');
+
+  const a=await archive(entryId);
+  const data=a.data;
+
+  if(data.m_def!=='pdi_nomad_plugin.mbe.processes.ExperimentMbePDI')
+   throw Error('Not a native MBE experiment');
+
+  const run=String(data.lab_id||data.name||'').trim();
+  const holder=refIdentity(
+   data.substrate_holder,a.metadata.upload_id
+  );
+
+  const experiment={
+   entry_id:entryId,
+   upload_id:a.metadata.upload_id,
+   data
+  };
+
+  if(!holder||!/^m[0-9]+$/i.test(run))
+   return {run,experiment,envelope:null};
+
+  const envelope=await readDraftFile({
+   run:run.toLowerCase(),ref:holder
+  });
+
+  if(envelope){
+   const d=envelope.document;
+   const ref=refIdentity(d.experiment_ref);
+
+   if(d.state!=='closed_nomad'||
+      !ref||
+      ref.entry_id!==entryId||
+      ref.upload_id!==a.metadata.upload_id){
+    throw Error('ELN finalization identity mismatch');
+   }
+  }
+
+  return {run,experiment,envelope};
+ }
+
  async function loadDraft(run,holder){
   return readDraftFile(draftLocation(run,holder));
  }
@@ -1026,7 +1129,7 @@ function client(base,fetcher){
   return result;
  }
 
- return {listGrowthRuns,allocateGrowthRun,reserveGrowthRun,checkGrowthRun,claimHolder,listHolders,listRecoveryHolders,discoverSavedELNs,recoverFinalization,readHolder,imageUrl,listAnnealingRecipes,readAnnealingRecipe,readCleaningRecipe,loadDraft,saveDraft,createFinalizationPersistence,ensureNativeArchive,saveTreatment};
+ return {listRecentExperiments,readExperimentELN,listGrowthRuns,allocateGrowthRun,reserveGrowthRun,checkGrowthRun,claimHolder,listHolders,listRecoveryHolders,discoverSavedELNs,recoverFinalization,readHolder,imageUrl,listAnnealingRecipes,readAnnealingRecipe,readCleaningRecipe,loadDraft,saveDraft,createFinalizationPersistence,ensureNativeArchive,saveTreatment};
 }
 return {client,refIdentity,mergeUsage,sizeLabel,rawPath,annealingChamber};
 });

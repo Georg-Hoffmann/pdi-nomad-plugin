@@ -2,14 +2,16 @@
 'use strict';
 const M=window.ELNModel, $=id=>document.getElementById(id);
 const live=!!window.ELNNomad;
+const historicalParams=new URLSearchParams(window.location.search);
+const historicalView=historicalParams.has('experiment');
 let d=M.blank(''), selected=null, view=false, dirty=false, busy=false;
 const expanded=new Map([['holder',true],['bep',false],['growth_log',false],['qms',false],['layers',true]]);
 let commentDrafts=[],activeHolder=null,savedEnvelope=null;
 const pendingComments=()=>commentDrafts.some(c=>c.text.trim());
 const el=(tag,txt,cls)=>{const n=document.createElement(tag);if(txt!==undefined&&txt!==null)n.textContent=String(txt);if(cls)n.className=cls;return n};
-const permitted=()=>!busy&&!view&&M.editable(d)&&!!activeHolder&&d.holder_ref===activeHolder.holder_ref;
+const permitted=()=>!historicalView&&!busy&&!view&&M.editable(d)&&!!activeHolder&&d.holder_ref===activeHolder.holder_ref;
 const say=(msg,error=false)=>{$('status').textContent=msg;$('status').className=error?'danger':''};
-function action(f,renderAll=true){try{d=f(d);dirty=true;say('Lokal bearbeitet · noch nicht nach NOMAD gespeichert');if(renderAll)render();else refreshStack();}catch(e){say(e.message,true);}}
+function action(f,renderAll=true){if(historicalView)return;try{d=f(d);dirty=true;say('Lokal bearbeitet · noch nicht nach NOMAD gespeichert');if(renderAll)render();else refreshStack();}catch(e){say(e.message,true);}}
 function button(text,fn,disabled=false,cls=''){let b=el('button',text,cls);b.disabled=disabled;b.onclick=fn;return b;}
 function field(label,value,onChange,type='text',opts=null){let wrapper=el('label',label,'field');let inp=el(opts?'select':type==='textarea'?'textarea':'input');if(opts){for(const [v,t] of opts){const o=el('option',t);o.value=v;inp.append(o);}}else if(type!=='textarea'){inp.type=type;if(type==='number')inp.step='any'}inp.value=value??'';inp.disabled=!permitted();inp.onchange=()=>{const v=type==='number'?(inp.value===''?null:Number(inp.value)):inp.value;if(typeof v==='number'&&!Number.isFinite(v)){say('Ungültige Zahl',true);return;}onChange(v);};wrapper.append(inp);return wrapper;}
 function check(checked,fn,disabled=false){const i=el('input');i.type='checkbox';i.checked=!!checked;i.disabled=disabled||!permitted();i.onchange=()=>fn(i.checked);return i;}
@@ -1367,28 +1369,79 @@ function bindingPanel(){
    !list.value;
  }
 
- async function refreshGrowthRuns(){
+ let recentRequest=0;
+
+ recentRuns.onchange=()=>{
+  const entryId=recentRuns.value;
+  recentRuns.value='';
+
+  if(!entryId)return;
+
+  const dialog=el('dialog');
+  dialog.style.cssText=
+   'width:min(1200px,94vw);max-width:94vw;padding:16px;';
+
+  const close=button('Close',()=>dialog.close());
+  close.type='button';
+
+  const frame=el('iframe');
+  frame.title='MBE Experiment · Read-only';
+  frame.style.cssText='width:100%;height:78vh;border:0;';
+  frame.src='eln?'+new URLSearchParams({
+   experiment:entryId
+  }).toString();
+
+  dialog.append(close,frame);
+  document.body.append(dialog);
+
+  dialog.addEventListener('close',()=>dialog.remove(),{
+   once:true
+  });
+
+  dialog.showModal();
+ };
+
+ async function refreshRecentExperiments(){
+  const requestId=++recentRequest;
   recentRuns.disabled=true;
+
+  try{
+   const entries=await window.ELNNomad.listRecentExperiments(20);
+
+   if(requestId!==recentRequest)return;
+
+   const placeholder=el(
+    'option','Recent IDs ('+entries.length+')'
+   );
+   placeholder.value='';
+   recentRuns.replaceChildren(placeholder);
+
+   for(const entry of entries){
+    const option=el('option',entry.run);
+    option.value=entry.entry_id;
+    recentRuns.append(option);
+   }
+
+   recentRuns.value='';
+   recentRuns.disabled=!entries.length;
+   recentRuns.title='Open experiment in read-only mode';
+
+  }catch(error){
+   if(requestId!==recentRequest)return;
+   recentRuns.replaceChildren(
+    el('option','Recent IDs unavailable')
+   );
+   recentRuns.title=error.message;
+  }
+ }
+
+ async function refreshGrowthRuns(){
+  void refreshRecentExperiments();
   registryReady=false;
   updateNewRunButton();
 
   try{
    const result=await window.ELNNomad.listGrowthRuns('m8');
-
-   const placeholder=el(
-    'option','Recent IDs ('+result.recent_ids.length+')'
-   );
-   placeholder.value='';
-   recentRuns.replaceChildren(placeholder);
-
-   for(const id of result.recent_ids){
-    const option=el('option',id);
-    option.value=id;
-    recentRuns.append(option);
-   }
-
-   recentRuns.value='';
-   recentRuns.disabled=!result.recent_ids.length;
 
    registryReady=result.initialized;
 
@@ -1638,6 +1691,69 @@ function bindingPanel(){
  refreshCatalog();
  refreshGrowthRuns();
 }
-bindingPanel();
-render();
+async function openHistoricalELN(){
+ view=true;
+
+ document.title='MBE Experiment · Read-only';
+ document.querySelector('h1').textContent='MBE Experiment';
+ document.querySelector('.tools').style.display='none';
+ document.querySelector('.finish-footer').style.display='none';
+
+ const binding=$('binding');
+
+ try{
+  say('Loading experiment…');
+
+  const result=await window.ELNNomad.readExperimentELN(
+   historicalParams.get('experiment')
+  );
+
+  const data=result.experiment.data;
+
+  binding.replaceChildren(
+   el('h2',result.run||'MBE Experiment'),
+   el('p','Read-only experiment documentation','subtle')
+  );
+
+  if(!result.envelope){
+   binding.append(el('p',
+    'Historical experiment without an ELN JSON document.'
+   ));
+
+   for(const key of ['name','lab_id','datetime','description']){
+    if(typeof data[key]==='string'&&data[key])
+     binding.append(el('p',key+': '+data[key]));
+   }
+
+   $('panel').replaceChildren();
+   say('Native NOMAD experiment loaded.');
+   return;
+  }
+
+  d=M.load(result.envelope.document);
+  savedEnvelope=result.envelope;
+  selected=d.layers?.[0]?.id||null;
+
+  binding.append(
+   el('p','Grower: '+(d.grower||'—')),
+   el('p','Date: '+(d.experiment_date_raw||'—'))
+  );
+
+  for(const key of expanded.keys())expanded.set(key,true);
+
+  render();
+  say('Finalized ELN · Read-only');
+
+ }catch(error){
+  $('panel').replaceChildren();
+  say('Could not load experiment: '+error.message,true);
+ }
+}
+
+if(historicalView){
+ void openHistoricalELN();
+}else{
+ bindingPanel();
+ render();
+}
 })();

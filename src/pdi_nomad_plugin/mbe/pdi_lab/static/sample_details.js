@@ -5,7 +5,7 @@
     if (root) root.PdiSampleDetails = api;
 })(typeof window !== 'undefined' ? window : null, function(root) {
     'use strict';
-    const METHODS = ['Overview','Layer structure','Process history','Growth','RHEED','Reflectometry','AFM','XRD','Hall','XPS','Light microscopy'];
+    const METHODS = ['Overview','Layer structure','Process history','MBE Experiment','Growth','RHEED','Reflectometry','AFM','XRD','Hall','XPS','Light microscopy'];
     const labels = {sample_cut:'Cutting',cleaning:'Cleaning',annealing:'Annealing',backside_coating:'Back coating'};
     const processTypes = {
         cleaning:'nomad_material_processing.general.Cleaning',
@@ -57,6 +57,23 @@
             ? rounded.toExponential() : String(rounded);
     };
     const finite = n => typeof n === 'number' && Number.isFinite(n);
+
+    const formatDopingNumber=n=>
+        formatNumber(n).replace(/e\+?/i,'E');
+
+    function formatNominalDoping(value){
+        if(!value)return value;
+
+        return value.replace(
+            /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?=\s|$)/,
+            (text)=>{
+                const n=Number(text);
+                return Number.isFinite(n)
+                    ?formatDopingNumber(n):text;
+            }
+        );
+    }
+
     function layerSummary(link, entry) {
         const name = entry ? nameOf(entry) : link.name || link.lab_id || refId(link) || 'Layer';
         if (!entry || !entry.data?.m_def) return {name,missing:true};
@@ -70,10 +87,12 @@
         const description = String(d.description || '');
         const nominalElement = description.match(/^Nominal dopant:[ \t]*(.+)$/mi)?.[1]?.trim();
         const nominalValue = description.match(/^Nominal doping value:[ \t]*(.+)$/mi)?.[1]?.trim();
-        const nominal = [nominalElement,nominalValue].filter(Boolean).join(' · ');
+        const nominal = [
+            nominalElement,formatNominalDoping(nominalValue)
+        ].filter(Boolean).join(' · ');
         const stored = (d.dopants || []).map(dopant=>{
             const values = [];
-            if (finite(dopant.doping_level)) values.push(formatNumber(dopant.doping_level/1e6)+' cm⁻³');
+            if (finite(dopant.doping_level)) values.push(formatDopingNumber(dopant.doping_level/1e6)+' cm⁻³');
             if (finite(dopant.atomic_fraction)) values.push(formatNumber(dopant.atomic_fraction*100)+' at.%');
             if (finite(dopant.mass_fraction)) values.push(formatNumber(dopant.mass_fraction*100)+' wt.%');
             return [dopant.element,...values].filter(Boolean).join(' · ');
@@ -843,11 +862,177 @@
             return [...groups].sort(([a],[b])=>a.localeCompare(b,undefined,{numeric:true}))
                 .map(([run,experimentIds])=>({run,experimentIds}));
         });
-        const runSamples=run=>memo(cache,'run:'+run,async()=>{
+
+        const readFilterExperiments=reader({
+            m_def:'*',lab_id:'*',datetime:'*',
+            description:'*',samples:'*'
+        });
+        const readFilterStacks=reader({
+            m_def:'*',layers:'*'
+        });
+        const readFilterFilms=reader({
+            m_def:'*',
+            components:{
+                name:'*',
+                pure_substance:{name:'*',molecular_formula:'*'}
+            }
+        });
+
+        const normalizeMaterial=value=>String(value||'')
+            .trim().replace(/\s+/g,'')
+            .replace(/[₀-₉]/g,c=>'₀₁₂₃₄₅₆₇₈₉'.indexOf(c));
+
+        async function readBatches(read,ids){
+            const result=[];
+            ids=uniqueIds(ids);
+            for(let i=0;i<ids.length;i+=100)
+                result.push(...await read(ids.slice(i,i+100)));
+            return result;
+        }
+
+
+        const selection=(value,normalize)=>uniqueIds(
+            (Array.isArray(value)?value:[value]).map(normalize)
+        );
+
+        const growerNames=d=>(
+            String(d.description||'').match(
+                /^Grower:[ \t]*([^\r\n]+)/mi
+            )?.[1]||''
+        ).split(';').map(v=>v.trim()).filter(Boolean);
+
+        const matches=(available,selected,mode)=>
+            !selected.length||(mode==='and'
+                ?selected.every(v=>available.has(v))
+                :selected.some(v=>available.has(v)));
+
+        async function stackMaterials(experiments){
+            const stacks=await readBatches(
+                readFilterStacks,
+                experiments.flatMap(e=>idsOf(e.data.samples))
+            );
+
+            const films=await readBatches(
+                readFilterFilms,
+                stacks.flatMap(e=>idsOf(e.data.layers))
+            );
+
+            const materialsByFilm=new Map(films.map(e=>[
+                e.entry_id,
+                (e.data.components||[]).map(c=>
+                    normalizeMaterial(
+                        c.pure_substance?.molecular_formula||
+                        c.pure_substance?.name||c.name
+                    )
+                ).filter(Boolean)
+            ]));
+
+            return new Map(stacks.map(e=>[
+                e.entry_id,
+                new Set(idsOf(e.data.layers).flatMap(
+                    id=>materialsByFilm.get(id)||[]
+                ))
+            ]));
+        }
+
+        const filterExperiments=async groups=>readBatches(
+            readFilterExperiments,
+            groups.flatMap(g=>g.experimentIds)
+        );
+
+        const filterOptions=()=>memo(cache,'filter-options',async()=>{
+            const experiments=await filterExperiments(await runs());
+            const materials=await stackMaterials(experiments);
+            const growers=new Map();
+
+            for(const e of experiments)
+                for(const name of growerNames(e.data))
+                    growers.set(name.toLowerCase(),name);
+
+            const sort=(a,b)=>a.localeCompare(b);
+            return {
+                materials:uniqueIds(
+                    [...materials.values()].flatMap(v=>[...v])
+                ).sort(sort),
+                growers:[...growers.values()].sort(sort)
+            };
+        });
+
+        async function filterRuns(filters={}){
+            const groups=await runs();
+            const materials=selection(
+                filters.materials??filters.material,
+                normalizeMaterial
+            );
+            const growers=selection(
+                filters.growers??filters.grower,
+                v=>String(v||'').trim().toLowerCase()
+            );
+            const from=filters.from||'',to=filters.to||'';
+
+            if(from&&to&&from>to)
+                throw Error('Start date must not follow end date');
+
+            if(!materials.length&&!growers.length&&!from&&!to)
+                return groups;
+
+            const experiments=await filterExperiments(groups);
+
+            const candidates=experiments.filter(e=>{
+                const d=e.data;
+                const authors=new Set(
+                    growerNames(d).map(v=>v.toLowerCase())
+                );
+                const date=(
+                    String(d.description||'').match(
+                        /^ELN experiment date:[ \t]*(\d{4}-\d{2}-\d{2})/mi
+                    )?.[1]||String(d.datetime||'').slice(0,10)
+                );
+
+                if(!matches(authors,growers,filters.growerMode))
+                    return false;
+                if((from||to)&&!/^\d{4}-\d{2}-\d{2}$/.test(date))
+                    return false;
+                if(from&&date<from)return false;
+                if(to&&date>to)return false;
+                return true;
+            });
+
+            const byStack=materials.length
+                ?await stackMaterials(candidates):null;
+
+            const matched=new Map(candidates.map(e=>[
+                e.entry_id,
+                idsOf(e.data.samples).filter(id=>
+                    !byStack||matches(
+                        byStack.get(id)||new Set(),
+                        materials,filters.materialMode
+                    )
+                )
+            ]));
+
+            return groups.flatMap(g=>{
+                const outputIds=uniqueIds(
+                    g.experimentIds.flatMap(id=>matched.get(id)||[])
+                );
+                return outputIds.length?[{
+                    ...g,outputIds,
+                    experimentIds:g.experimentIds.filter(
+                        id=>matched.get(id)?.length
+                    )
+                }]:[];
+            });
+        }
+
+        const runSamples=(run,outputIds=null)=>memo(
+            cache,'run:'+run+':'+JSON.stringify(outputIds),async()=>{
+
             const group=(await runs()).find(g=>g.run===run);
             if(!group)return [];
             const experiments=await readExperiments(group.experimentIds);
-            const direct=new Set(experiments.flatMap(e=>idsOf(e.data.samples)));
+            const direct=new Set(
+                outputIds??experiments.flatMap(e=>idsOf(e.data.samples))
+            );
             const known=new Map(), seen=new Set(), pending=[...direct];
             // Find cut/parent descendants of this run, stopping at subsequent direct growth outputs.
             while(pending.length) {
@@ -912,7 +1097,7 @@
                 cuts:[...cuts.values()],detailsLoaded:true,
                 ...api.build([...samples.values()],[...experiments.values()],[...holders.values()],[...cuts.values()])};
         });
-        return {runs,runSamples,sampleLife,
+        return {runs,filterOptions,filterRuns,runSamples,sampleLife,
             panel:(key,load)=>memo(panels,key,load,48),
             dataset:(key,load)=>memo(datasets,key,load,12)};
     }
@@ -5261,7 +5446,7 @@
         const urlFor=e=>root.PdiSampleLifecycle.entryUrl(base,e.upload_id,e.entry_id,root.NOMAD_GUI_VERSION);
         const linkFor=e=>{if(!e.upload_id||!e.entry_id)return node('span','Entry link unavailable');const a=node('a','Open NOMAD entry ↗');a.href=urlFor(e);a.target='_blank';a.rel='noopener';return a;};
         const scoped=()=>catalog.links.filter(x=>scope.value==='all'||(scope.value==='current'?x.stageIds.includes(id):catalog.stages.some(s=>x.stageIds.includes(s.id)&&s.scope==='Original substrate')));
-        const summary=method=>['Overview','Layer structure','Process history'].includes(method);
+        const summary=method=>['Overview','Layer structure','Process history','MBE Experiment'].includes(method);
         async function plotLibrary() {
             if(root.Plotly) return root.Plotly;
             if(!root.pdiPlotlyPromise) root.pdiPlotlyPromise=new Promise((resolve,reject)=>{
@@ -5404,6 +5589,66 @@
                 else panel.append(node('p','No layer references available.'));
                 return;
             }
+            if(method==='MBE Experiment') {
+                const stageIds=new Set(catalog.stages.map(s=>s.id));
+                const experiments=new Map();
+
+                for(const exp of life.experiments||[]){
+                    if(!exp.entry_id)continue;
+                    const outputs=(exp.data?.samples||[]).map(refId);
+                    if(!outputs.some(id=>stageIds.has(id)))continue;
+                    experiments.set(exp.entry_id,exp);
+                }
+
+                const entries=[...experiments.values()].sort((a,b)=>
+                    String(dateOf(b.data)||'').localeCompare(
+                        String(dateOf(a.data)||'')
+                    )
+                );
+
+                if(!entries.length){
+                    panel.append(node('p','No linked MBE experiment found.'));
+                    return;
+                }
+
+                panel.append(node('p',
+                    'Read-only MBE documentation across the sample history.'
+                ));
+
+                const chooser=node('select');
+                chooser.setAttribute('aria-label','MBE experiment');
+
+                for(const exp of entries){
+                    const option=node('option',
+                        (exp.data.lab_id||nameOf(exp))+
+                        ' · '+(dateOf(exp.data)||'Undated')
+                    );
+                    option.value=exp.entry_id;
+                    chooser.append(option);
+                }
+
+                const nativeLink=node('div');
+                const frame=node('iframe');
+                frame.title='MBE Experiment — Read-only';
+                frame.style.cssText=
+                    'width:100%;height:80vh;min-height:600px;border:0;';
+
+                function showExperiment(){
+                    const exp=experiments.get(chooser.value);
+                    if(!exp)return;
+                    nativeLink.replaceChildren(linkFor(exp));
+                    frame.src='eln?'+new URLSearchParams({
+                        experiment:exp.entry_id
+                    }).toString();
+                }
+
+                chooser.onchange=showExperiment;
+
+                panel.append(chooser,nativeLink,frame);
+                showExperiment();
+                return;
+            }
+
             if(method==='Process history') {
                 panel.append(node('p','Full verified process history (independent of measurement scope).'));
                 const rows=await panelData('history:'+id,()=>history(base,life,id));
