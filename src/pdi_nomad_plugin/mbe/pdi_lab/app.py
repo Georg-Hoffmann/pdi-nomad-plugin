@@ -16,7 +16,12 @@ BASE_DIR = Path(__file__).resolve().parent
 TEMPLATE_DIR = BASE_DIR / 'templates'
 STATIC_DIR = BASE_DIR / 'static'
 
+from pdi_nomad_plugin.mbe.holder_loadout_update import (
+    create_holder_update_router,
+)
+
 app = FastAPI()
+app.include_router(create_holder_update_router())
 
 from pdi_nomad_plugin.mbe.pdi_lab.eln_persistence import (
     create_eln_persistence_router,
@@ -309,3 +314,12 @@ async def afm_preview(request: Request):
         except Exception as exc:
             raise HTTPException(422, 'Gwyddion could not read this FLT') from exc
     return JSONResponse(preview, headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/static/pdi_write_feedback.js')
+async def shared_write_feedback():
+    return FileResponse(
+        Path(__file__).parent / 'static' / 'pdi_write_feedback.js',
+        media_type='application/javascript',
+        headers={'Cache-Control': 'no-store'},
+    )

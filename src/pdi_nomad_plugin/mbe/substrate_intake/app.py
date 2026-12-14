@@ -1203,6 +1203,7 @@ async def index():
         <script src="static/intake_reference.js?v=10"></script>
         <script src="static/ocr/tesseract.min.js?v=7"></script>
         <script src="static/intake_box_ocr.js?v=8"></script>
+        <script src="../pdi-lab/static/pdi_write_feedback.js"></script>
         <script src="static/intake_upload_feedback.js?v=8"></script>
         <script src="static/intake_duplicate_guard.js?v=10"></script>
         <script>
@@ -1570,6 +1571,15 @@ async def index():
             }
 
             async function saveToNomad() {
+                return window.PdiWriteFeedback.run(
+                    'substrate-checkin',
+                    'Uploading and processing substrates in NOMAD',
+                    ()=>saveToNomadImpl(),
+                    document.activeElement
+                );
+            }
+
+            async function saveToNomadImpl() {
                 const uploadId = document.getElementById('targetUpload').value;
                 const saveButton = document.getElementById('saveButton');
                 const saveStatus = document.getElementById('saveStatus');

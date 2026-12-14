@@ -893,6 +893,14 @@ async function initialiseSubstrates() {
         });
         updateSubstrateFilters();
         renderSubstrateResults();
+
+        if(experimentState.holder&&
+           holderWorkflowStatus(
+               experimentState.holder.archiveData||{}
+           )==='grown'){
+            renderHolder();
+        }
+
     } catch (error) {
         console.error(error);
         container.innerHTML = '<p class="small" style="padding:10px;">Could not load original NOMAD substrates.</p>';
@@ -2314,7 +2322,82 @@ function experimentArchiveData(filledHolderReference) {
 
 
 
+var holderSaveBusy=false;
+
+function holderUpdateUrl(suffix){
+    return nomadApiBase().replace(/\/api\/v1\/?$/,'')+
+        '/dashboards/pdi-lab/api/holder-loadout/'+suffix;
+}
+
+async function refreshHolderUpdateLock(){
+    const filled=experimentState.holder?.filledHolder;
+    if(!filled)return;
+
+    try{
+        const params=new URLSearchParams({
+            upload_id:filled.uploadId,
+            holder_entry_id:filled.entryId
+        });
+
+        const response=await fetch(
+            holderUpdateUrl('status')+'?'+params,
+            {cache:'no-store'}
+        );
+
+        if(!response.ok)throw Error('Holder status HTTP '+response.status);
+
+        const result=await response.json();
+        filled.updateLocked=result.locked!==false;
+        filled.updateLockReason=filled.updateLocked?
+            'ELN reserved':'';
+    }catch(error){
+        filled.updateLocked=true;
+        filled.updateLockReason='Verification failed: '+error.message;
+    }
+}
+
+function updateHolderSaveButton(){
+    const button=document.getElementById('saveFilledHolderButton');
+    if(!button)return;
+
+    const holder=experimentState.holder;
+    const state=holderWorkflowStatus(holder?.archiveData||{});
+
+    button.textContent='Save Filled Holder';
+
+    if(!holder||holderSaveBusy){
+        button.disabled=true;
+        return;
+    }
+
+    button.title='';
+
+    if(holderLoadoutLocked()){
+        const reason=holder.filledHolder?.updateLockReason;
+        button.textContent=state==='grown'?
+            'Grown · Locked':
+            reason==='ELN reserved'?
+                'ELN reserved':
+                'Verification failed';
+
+        button.title=reason||'Grown holder cannot be modified';
+        button.disabled=true;
+        return;
+    }
+
+    if(state==='filled'){
+        button.textContent=experimentState.currentFilledDirty?
+            'Update Filled Holder':'Saved';
+
+        button.disabled=!experimentState.currentFilledDirty;
+        return;
+    }
+
+    button.disabled=state!=='empty';
+}
+
 function updateStatePreview() {
+    updateHolderSaveButton();
 
     document.getElementById(
         'statePreview'
@@ -3155,7 +3238,9 @@ async function restoreFilledPositionUsage(archive, filledEntryId, physicalEntryI
         positions.map(p => p.name + '=' +
             (p.position_usage || 'unspecified')).join(', '));
 
-    return Object.assign({}, processed, {positions});
+    const restored = Object.assign({}, processed, {positions});
+    restored.rawPositions = rawPositions;
+    return restored;
 }
 
 function applyFilledOverlay(filledData) {
@@ -3280,6 +3365,7 @@ async function selectHolder() {
                 filledArchive.metadata || {};
 
             filledHolder = {
+                rawPositions: filledData.rawPositions,
                 entryId:
                     filledEntryId,
 
@@ -3366,9 +3452,29 @@ async function selectHolder() {
 
         experimentState.activePositionName =
             null;
+        experimentState.assignmentEditPosition = null;
+
 
         experimentState.currentFilledDirty =
             false;
+
+        // Resolve growth identity before displaying a grown holder.
+        if(workflowStatus==='grown'&&!holderGrowthRun()){
+            try{
+                sampleLifecycle=await PdiSampleLifecycle.load(
+                    nomadApiBase()
+                );
+            }catch(error){
+                console.error('Could not resolve growth run:',error);
+            }
+        }
+
+
+        if(experimentState.holder.filledHolder &&
+           workflowStatus==='filled'){
+            await refreshHolderUpdateLock();
+        }
+
 
 
         document
@@ -3747,6 +3853,197 @@ function substrateFitsPosition(substrate, position) {
 }
 
 
+
+function holderGrowthRun(){
+    const holder=experimentState.holder;
+
+    if(!holder||
+       holderWorkflowStatus(holder.archiveData||{})!=='grown'){
+        return null;
+    }
+
+    const filledId=holder.filledHolder?.entryId;
+    if(!filledId)return null;
+
+    const matches=(sampleLifecycle?.experiments||[]).filter(
+        exp=>PdiSampleLifecycle.refId(
+            exp.data?.substrate_holder
+        )===filledId
+    );
+
+    if(matches.length!==1)return null;
+
+    const experiment=matches[0];
+
+    const run=[
+        experiment.data?.lab_id,
+        experiment.data?.name,
+        experiment.entry_name
+    ].find(value=>typeof value==='string'&&/^m[0-9]+$/i.test(value));
+
+    return run?{run,experiment}:null;
+}
+
+function grownSampleLabel(growth,positionName){
+    if(!growth)return null;
+
+    const expected=growth.run+'_'+positionName;
+
+    const outputs=(growth.experiment.data?.samples||[])
+        .map(PdiSampleLifecycle.refId)
+        .map(id=>sampleLifecycle.byId.get(id))
+        .filter(Boolean);
+
+    const matches=outputs.filter(entry=>
+        [entry.data?.lab_id,entry.data?.name,entry.entry_name]
+        .some(value=>String(value||'').toLowerCase()===
+            expected.toLowerCase())
+    );
+
+    return matches.length===1?expected:null;
+}
+
+function holderSlotLabel(position,positionName,growth) {
+    const usage=position.position_usage;
+
+    if(!usage)return 'Empty';
+    if(usage==='si_dummy'||usage==='sapphire_dummy')return 'Dummy';
+    if(!position.substrate)return 'Empty';
+
+    const grownLabel=grownSampleLabel(growth,positionName);
+    if(grownLabel)return grownLabel;
+
+
+    const formula=String(
+        position.substrate.formula||
+        position.substrate.material||''
+    ).trim();
+
+    const compact=formula.replace(/\s+/g,'')
+        .replace(/[₀-₉]/g,c=>'₀₁₂₃₄₅₆₇₈₉'.indexOf(c));
+
+    const aliases={
+        SrTiO3:'STO',
+        GdScO3:'GSO',
+        DyScO3:'DSO',
+        BaSnO3:'BSO',
+        LaInO3:'LIO',
+        NdLaLuScO3:'NLLSO'
+    };
+
+    if(aliases[compact])return aliases[compact];
+
+    const symbols=compact.match(/[A-Z][a-z]?/g)||[];
+
+    if([...new Set(symbols)].sort().join(',')==='La,Lu,Nd,O,Sc')
+        return 'NLLSO';
+
+    if([...new Set(symbols)].sort().join(',')==='O,Y,Zr')
+        return 'YSZ';
+
+    return compact||(growth?'':'Sample');
+}
+
+let expandedHolderHistory=null;
+
+function renderHolderOverview(grid,names) {
+    const workspace=grid.closest('.holder-workspace');
+    if(!workspace)return;
+
+    const host=document.createElement('div');
+    host.id='holderAssignmentOverview';
+    host.className='holder-assignment-overview';
+
+    const table=document.createElement('table');
+    table.className='holder-assignment-table';
+
+    const head=table.createTHead().insertRow();
+
+    for(const title of [
+        'Position','Material','Orientation','Substrate ID'
+    ]){
+        const th=document.createElement('th');
+        th.textContent=title;
+        head.appendChild(th);
+    }
+
+    const body=table.createTBody();
+
+    for(const name of [...names].sort()){
+        const p=experimentState.positions[name];
+        const substrate=p.substrate;
+        const row=body.insertRow();
+
+        row.classList.toggle(
+            'selected-position',
+            experimentState.activePositionName===name
+        );
+
+        const cell=row.insertCell();
+        const button=document.createElement('button');
+        button.type='button';
+        button.className='holder-table-position';
+        button.textContent=name;
+        button.setAttribute('aria-pressed',
+            String(experimentState.activePositionName===name));
+        cell.appendChild(button);
+
+        let material='—';
+
+        if(p.position_usage==='si_dummy')material='Si dummy';
+        else if(p.position_usage==='sapphire_dummy')
+            material='Al₂O₃ dummy';
+        else if(substrate)
+            material=substrate.formula||substrate.material||'—';
+
+        row.insertCell().textContent=material;
+        row.insertCell().textContent=substrate?.orientation||'—';
+
+        const id=row.insertCell();
+        id.textContent=substrate?.labId||substrate?.entryName||'—';
+        id.title=id.textContent;
+
+        const key=experimentState.holder.entryId+':'+name;
+        const hasHistory=!!substrate;
+        const opened=hasHistory&&
+            expandedHolderHistory===key&&
+            experimentState.activePositionName===name;
+
+        if(hasHistory){
+            button.textContent=name+(opened?' ▾':' ▸');
+            button.setAttribute('aria-expanded',String(opened));
+        }
+
+        row.onclick=()=>{
+            expandedHolderHistory=
+                hasHistory&&!opened?key:null;
+            selectHolderPosition(name);
+        };
+
+        if(opened){
+            const detail=body.insertRow();
+            detail.className='holder-assignment-history-row';
+
+            const content=detail.insertCell();
+            content.colSpan=4;
+
+            const history=document
+                .getElementById('treatmentHistory')
+                ?.closest('.treatment-history');
+
+            if(history){
+                content.appendChild(history);
+                history.hidden=false;
+            }
+        }
+    }
+
+    host.appendChild(table);
+    workspace.querySelector(
+        '.holder-history-column'
+    ).appendChild(host);
+}
+
 function positionDisplayState(position) {
     if (!position.position_usage) return 'empty';
     if (position.position_usage === 'substrate') {
@@ -3760,37 +4057,81 @@ function positionDisplayState(position) {
 }
 
 
+function holderHasSavedLoadout(){
+    return ['filled','grown'].includes(
+        holderWorkflowStatus(experimentState.holder?.archiveData||{})
+    );
+}
+
 function selectHolderPosition(positionName) {
-    const position = experimentState.positions[positionName];
-    if (!position) return;
+    const position=experimentState.positions[positionName];
+    if(!position)return;
 
-    // Selecting an empty slot opens the substrate picker directly.
-    // No physical occupancy is created until a substrate is assigned.
-    if (position.position_usage === null ||
-        position.position_usage === undefined) {
-        position.position_usage = 'substrate';
+    const loaded=holderHasSavedLoadout();
+
+    experimentState.activePositionName=positionName;
+    experimentState.assignmentEditPosition=loaded?null:positionName;
+
+    if(!loaded&&!holderLoadoutLocked()&&!position.position_usage){
+        position.position_usage='substrate';
     }
 
-    experimentState.activePositionName = positionName;
     renderHolder();
-    const picker = document.getElementById('substratePicker');
-    const label = document.getElementById('activePositionLabel');
-    if (label) label.textContent = 'Active holder position: ' + positionName;
-    picker.style.display = position.position_usage === 'substrate' ? 'block' : 'none';
-    if (position.position_usage === 'substrate') {
-        renderSubstrateResults();
-    }
+
+    const picker=document.getElementById('substratePicker');
+    const label=document.getElementById('activePositionLabel');
+
+    if(label)label.textContent='Active holder position: '+positionName;
+
+    const choosing=!loaded&&!holderLoadoutLocked()&&
+        position.position_usage==='substrate';
+
+    picker.style.display=choosing?'block':'none';
+
+    if(choosing)renderSubstrateResults();
+
     renderTreatmentHistory();
     updateProcessingButtonV2();
 }
 
 
+function holderLoadoutLocked() {
+    const holder=experimentState.holder;
+    if(holder?.filledHolder?.updateLocked &&
+       holderWorkflowStatus(holder.archiveData||{})==='filled'){
+        return true;
+    }
+
+    const id=experimentState.holder?.entryId;
+    const physical=holderCatalogState?.holders?.find(
+        h=>h.entry_id===id
+    );
+    return !!physical&&
+        holderWorkflowStatus(physical.data||{})==='grown';
+}
+
 function renderHolder() {
+    // Preserve the history panel before rebuilding the table.
+    const historyPanel=document
+        .getElementById('treatmentHistory')
+        ?.closest('.treatment-history');
+
+    const historyHome=document.querySelector(
+        '.holder-history-column'
+    );
+
+    if(historyPanel&&historyHome){
+        historyHome.appendChild(historyPanel);
+        historyPanel.hidden=true;
+    }
+
     const grid = document.getElementById('holderGrid');
 
     const positionControlsPanel =
         document.getElementById('positionControlsPanel');
     grid.innerHTML = '';
+
+    document.getElementById('holderAssignmentOverview')?.remove();
 
     if (positionControlsPanel) {
         positionControlsPanel.innerHTML = '';
@@ -3798,6 +4139,13 @@ function renderHolder() {
     if (!experimentState.holder) return;
 
     const names = Object.keys(experimentState.positions);
+
+    if(names.length &&
+       !names.includes(experimentState.activePositionName)){
+        experimentState.activePositionName=
+            names.includes('A')?'A':names[0];
+    }
+
     if (!names.length) {
         grid.innerHTML = '<div class="warning">This physical holder has no positions in NOMAD.</div>';
         return;
@@ -3805,6 +4153,16 @@ function renderHolder() {
 
     const disc = document.createElement('div');
     disc.className = 'holder-disc holder-disc-generic';
+
+    const growth=holderGrowthRun();
+
+    if(growth){
+        const heading=document.createElement('span');
+        heading.className='holder-growth-run';
+        heading.textContent=growth.run;
+        disc.appendChild(heading);
+    }
+
     const coords = names.map(function(name) {
         return {name: name, coord: positionCoordinates(experimentState.positions[name])};
     });
@@ -3818,6 +4176,7 @@ function renderHolder() {
         const position = experimentState.positions[item.name];
         const slot = document.createElement('button');
         slot.type = 'button';
+        slot.title=item.name+' · '+positionDisplayState(position);
         slot.className = 'holder-slot generic-slot';
         if (position.position_usage) slot.classList.add('active');
         if (position.position_usage && position.position_usage !== 'substrate') slot.classList.add('si-dummy');
@@ -3826,7 +4185,7 @@ function renderHolder() {
         slot.style.top = (50 + 36 * item.coord.y / maxRadius) + '%';
         slot.innerHTML =
             '<span class="holder-slot-name">' + escapeHtml(item.name) + '</span>' +
-            '<span class="holder-slot-state">' + escapeHtml(positionDisplayState(position)) + '</span>';
+            '<span class="holder-slot-state">' + escapeHtml(holderSlotLabel(position,item.name,growth)) + '</span>';
 
         if (position.insertReduction) {
             const inner = substrateFootprint(position.insertReduction.innerGeometry);
@@ -3857,6 +4216,7 @@ function renderHolder() {
     });
 
     grid.appendChild(disc);
+    renderHolderOverview(grid,names);
 
     if (!experimentState.activePositionName || !experimentState.positions[experimentState.activePositionName]) {
         const help = document.createElement('p');
@@ -3886,8 +4246,15 @@ function renderHolder() {
         button.type = 'button';
         const active = position.position_usage === 'substrate' ?
             (position.sampleType || position.substrate?.sampleType || 'substrate') : position.position_usage;
-        button.className = item.value === active ? 'primary' : 'secondary';
+        const editing=
+            experimentState.assignmentEditPosition===positionName;
+
+        button.className=item.value===active?
+            (!holderHasSavedLoadout()||editing?
+                'primary':'secondary current-assignment'):
+            'secondary';
         button.textContent = item.label;
+        button.disabled = holderLoadoutLocked();
         button.addEventListener('click', function() { setPositionUsage(positionName, item.value); });
         row.appendChild(button);
     });
@@ -3895,9 +4262,9 @@ function renderHolder() {
 
     // Existing original PDI InsertReductionPDI archives only.
     const insertLabel = document.createElement('label');
-    insertLabel.textContent = 'Insert (original PDI archive)';
+    insertLabel.textContent = 'Insert';
     insertLabel.style.display = 'block';
-    insertLabel.style.marginTop = '12px';
+    insertLabel.style.marginTop = '3px';
 
     const insertSelect = document.createElement('select');
     insertSelect.setAttribute('aria-label', 'Insert for position ' + positionName);
@@ -3959,6 +4326,7 @@ function renderHolder() {
     }
 
     insertSelect.value = currentInsertId;
+    insertSelect.disabled = holderLoadoutLocked();
 
     insertSelect.addEventListener('change', function() {
         const next = insertCatalogState.find(
@@ -4024,31 +4392,44 @@ function renderHolder() {
 
 
 function setPositionUsage(positionName, usage) {
-    const position = experimentState.positions[positionName];
-    if (!position) return;
-    const isStack = ['thin_film_stack', 'growth_sample'].includes(usage);
-    const sampleType = isStack ? usage : 'substrate';
-    if (isStack) usage = 'substrate';
-    if (position.substrate && position.substrate.sampleType !== sampleType) {
-        position.substrate = null;
-        position.pendingTreatments = [];
+    if(holderLoadoutLocked())return;
+
+    const position=experimentState.positions[positionName];
+    if(!position)return;
+
+    const previous=position.position_usage==='substrate'?
+        (position.sampleType||position.substrate?.sampleType||'substrate'):
+        (position.position_usage||null);
+
+    experimentState.activePositionName=positionName;
+    experimentState.assignmentEditPosition=positionName;
+
+    // Selecting the existing category activates editing,
+    // but does not remove the current substrate or mark it dirty.
+    if(previous!==usage){
+        const isStack=['thin_film_stack','growth_sample'].includes(usage);
+
+        position.sampleType=isStack?usage:'substrate';
+        position.position_usage=isStack?'substrate':usage;
+        position.substrate=null;
+        position.pendingTreatments=[];
+
+        experimentState.currentFilledDirty=true;
     }
-    position.sampleType = sampleType;
-    position.position_usage = usage;
-    if (usage !== 'substrate') {
-        position.substrate = null;
-        position.pendingTreatments = [];
-    }
-    experimentState.activePositionName = positionName;
-    experimentState.currentFilledDirty = true;
-    const picker = document.getElementById('substratePicker');
-    const label = document.getElementById('activePositionLabel');
-    if (label) label.textContent = 'Active holder position: ' + positionName;
-    picker.style.display = usage === 'substrate' ? 'block' : 'none';
+
+    const picker=document.getElementById('substratePicker');
+    const label=document.getElementById('activePositionLabel');
+
+    if(label)label.textContent='Active holder position: '+positionName;
+
+    const choosing=position.position_usage==='substrate';
+
+    picker.style.display=choosing?'block':'none';
+
     renderHolder();
-    if (usage === 'substrate') {
-        renderSubstrateResults();
-    }
+
+    if(choosing)renderSubstrateResults();
+
     renderTreatmentHistory();
     updateProcessingButtonV2();
     updateStatePreview();
@@ -4057,6 +4438,7 @@ function setPositionUsage(positionName, usage) {
 
 const selectSubstrateOriginal = selectSubstrate;
 selectSubstrate = function(substrate) {
+    if(holderLoadoutLocked())return;
     if (!substrate || substrateHasBeenCut(substrate)) {
         window.alert(
             'This substrate has been cut into child samples and is no longer physically available.'
@@ -4514,14 +4896,64 @@ function currentLoadoutFingerprint() {
     });
 }
 
-async function saveFilledHolderToNomad() {
+async function saveFilledHolderToNomad(...args) {
+    return window.PdiWriteFeedback.run(
+        'holder-save',
+        'Saving holder to NOMAD',
+        ()=>saveFilledHolderToNomadImpl(...args),
+        document.getElementById('saveFilledHolderButton')
+    );
+}
+
+async function saveFilledHolderToNomadImpl() {
     const button = document.getElementById('saveFilledHolderButton');
     const status = document.getElementById('filledHolderSaveStatus');
+    if(holderSaveBusy)return;
+    holderSaveBusy=true;
     if (button) button.disabled = true;
     try {
-        const uploadId = selectedWritableUpload();
+
         // Refresh NOMAD occupancy before creating a new Filled Holder.
-        await loadHolderCatalogV2();
+        const freshHolderCatalog=await loadHolderCatalogV2();
+
+        const physical=freshHolderCatalog.holders.find(
+            h=>h.entry_id===experimentState.holder?.entryId
+        );
+
+        if(!physical){
+            throw new Error('Current physical holder could not be verified.');
+        }
+
+        const freshPhysicalState=holderWorkflowStatus(physical.data||{});
+
+        if(!['empty','filled'].includes(freshPhysicalState)){
+            throw new Error(
+                'Holder cannot be modified: '+freshPhysicalState
+            );
+        }
+
+        const existingFilled=freshPhysicalState==='filled'?
+            experimentState.holder.filledHolder:null;
+
+        if(freshPhysicalState==='filled'){
+            const current=freshHolderCatalog.currentByPhysical.get(
+                physical.entry_id
+            );
+
+            if(!existingFilled||
+               current?.entry_id!==existingFilled.entryId||
+               !Array.isArray(existingFilled.rawPositions)){
+                throw Error('Reload current Filled Holder before updating.');
+            }
+
+            if(existingFilled.updateLocked){
+                throw Error('Holder is locked by an ELN or access restriction.');
+            }
+        }
+
+        const uploadId=existingFilled?
+            existingFilled.uploadId:selectedWritableUpload();
+
         const freshSamples = await PdiSampleLifecycle.load(nomadApiBase());
         sampleLifecycle = freshSamples;
         assertUniqueHolderAssignments();
@@ -4547,10 +4979,8 @@ async function saveFilledHolderToNomad() {
 
         // Do not create another historical Filled Holder for a holder
         // that is already physically occupied or has an unknown state.
-        const physicalState = holderWorkflowStatus(
-            experimentState.holder.archiveData
-        );
-        if (physicalState !== 'empty') {
+        const physicalState = freshPhysicalState;
+        if (physicalState !== 'empty' && !existingFilled) {
             throw new Error(
                 'Physical holder status is ' + physicalState +
                 '. Confirm it is empty before creating a new Filled Holder.'
@@ -4566,6 +4996,57 @@ async function saveFilledHolderToNomad() {
             draftState, [{}], nomadArchiveReference, xyForFilledHolderPosition
         );
         const data = Object.assign({}, draft.original_sections.filled_holder);
+
+        if(existingFilled){
+            status.textContent='Updating Filled Holder in NOMAD...';
+
+            const response=await fetch(holderUpdateUrl('update'),{
+                method:'POST',
+                headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({
+                    upload_id:uploadId,
+                    holder_entry_id:existingFilled.entryId,
+                    expected_positions:existingFilled.rawPositions,
+                    positions:data.positions
+                })
+            });
+
+            const result=await response.json();
+
+            if(!response.ok){
+                throw Error(result.detail||'Holder update failed');
+            }
+
+            if(result.entry_id!==existingFilled.entryId||
+               result.upload_id!==uploadId||
+               !Array.isArray(result.positions)){
+                throw Error('Holder update identity could not be verified.');
+            }
+
+            existingFilled.rawPositions=result.positions;
+            experimentState.currentFilledDirty=false;
+            experimentState.savedFilledHolder={
+                entryId:existingFilled.entryId,
+                uploadId,
+                filename:result.filename,
+                fingerprint
+            };
+
+            status.textContent=result.updated?
+                'Filled Holder updated and verified.':
+                'Filled Holder unchanged.';
+
+            updateStatePreview();
+
+            try{
+                await refreshSubstrateData();
+            }catch(error){
+                console.error('Holder saved; catalog refresh pending',error);
+            }
+
+            return;
+        }
+
         const tag = experimentSafePart(experimentState.holder.id || 'holder');
         const stamp = Date.now().toString() + '_' +
             Math.random().toString(36).slice(2, 8);
@@ -4624,6 +5105,15 @@ async function saveFilledHolderToNomad() {
 
         experimentState.savedFilledHolder =
             Object.assign({}, saved, {fingerprint});
+
+        experimentState.holder.filledHolder={
+            entryId:saved.entryId,
+            uploadId:saved.uploadId,
+            mainfile:filename,
+            rawPositions:JSON.parse(JSON.stringify(data.positions)),
+            updateLocked:false
+        };
+
         experimentState.currentFilledDirty = false;
 
         try {
@@ -4679,7 +5169,8 @@ async function saveFilledHolderToNomad() {
     } catch (error) {
         status.textContent = 'Filled holder save failed: ' + error.message;
     } finally {
-        if (button) button.disabled = false;
+        holderSaveBusy=false;
+        updateHolderSaveButton();
     }
 }
 
@@ -5029,7 +5520,16 @@ async function confirmedFilledHolderForExperiment(uploadId) {
     return filled;
 }
 
-async function emptyCurrentHolder() {
+async function emptyCurrentHolder(...args) {
+    return window.PdiWriteFeedback.run(
+        'holder-empty',
+        'Updating holder occupancy',
+        ()=>emptyCurrentHolderImpl(...args),
+        document.getElementById('emptyHolderButton')
+    );
+}
+
+async function emptyCurrentHolderImpl() {
     const status = document.getElementById('filledHolderSaveStatus');
     const button = document.getElementById('emptyHolderButton');
     const holder = experimentState.holder;

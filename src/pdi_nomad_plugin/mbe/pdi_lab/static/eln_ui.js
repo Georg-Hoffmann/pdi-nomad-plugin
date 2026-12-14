@@ -761,7 +761,16 @@ function finishStepOne(){
   finishDialog.showModal();cancel.focus();
  }catch(e){resetFinish();say(e.message,true);}
 }
-async function runNativeFinalization(plan=null){
+async function runNativeFinalization(...args){
+ return window.PdiWriteFeedback.run(
+  'eln-finalize',
+  'Finalizing MBE experiment in NOMAD',
+  ()=>runNativeFinalizationImpl(...args),
+  $('finish')
+ );
+}
+
+async function runNativeFinalizationImpl(plan=null){
  if(busy||!activeHolder||
     d.holder_ref!==activeHolder.holder_ref)return;
 
@@ -1307,6 +1316,15 @@ $('saveNomad').onclick=async()=>{
  }
 };
 $('saveNomadBottom').onclick=()=>$('saveNomad').onclick();
+const originalSaveNomad=$('saveNomad').onclick;
+
+$('saveNomad').onclick=()=>window.PdiWriteFeedback.run(
+ 'eln-save',
+ 'Saving ELN to NOMAD',
+ ()=>originalSaveNomad(),
+ $('saveNomad')
+);
+
 function bindingPanel(){
  const p=$('binding');p.replaceChildren();
  if(!live){p.append(el('p','NOMAD configuration unavailable.'));return;}
@@ -1658,7 +1676,7 @@ function bindingPanel(){
     return;
    }
    status.textContent=catalog.length+' unassigned filled holder(s).';
-   if(!previous&&!view&&catalog.length===1)list.value=catalog[0].entry_id;
+
   }catch(e){catalog=[];fillOptions(null);status.textContent='Holder check failed: '+e.message;return;}
   finally{
    loading=false;
@@ -1682,7 +1700,7 @@ function bindingPanel(){
   if(window.frameElement&&window.frameElement.getClientRects().length===0)return;
   refreshCatalog();
  };
- window.addEventListener('focus',refreshVisible);
+ // Refresh on visibility changes, not on dropdown focus.
  document.addEventListener?.('visibilitychange',refreshVisible);
  // The PDI Lab keeps its iframes alive while navigating between apps.
  if(typeof MutationObserver!=='undefined'&&window.frameElement){

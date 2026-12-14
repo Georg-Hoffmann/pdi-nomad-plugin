@@ -4714,6 +4714,17 @@ function showLibraryFeedback(level, message) {
 
 
 async function saveEditor(event) {
+    event.preventDefault();
+
+    return window.PdiWriteFeedback.run(
+        'library-save',
+        'Saving library entry to NOMAD',
+        ()=>saveEditorImpl(event),
+        event.submitter||document.activeElement
+    );
+}
+
+async function saveEditorImpl(event) {
     if (currentType === 'sample_cut') {
         event.preventDefault();
         throw new Error('Sample Cut is only available in Substrate Processing.');

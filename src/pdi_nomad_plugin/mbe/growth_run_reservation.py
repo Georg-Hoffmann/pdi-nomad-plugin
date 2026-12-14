@@ -1,6 +1,8 @@
 """Shared Growth Run ID reservation for PDI MBE dashboards."""
 
 import re
+from contextlib import contextmanager
+from uuid import uuid4
 from datetime import datetime, timezone
 
 from pymongo.errors import DuplicateKeyError
@@ -117,6 +119,38 @@ def reservation_collection():
 FILLED_HOLDER_SCHEMA = (
     'pdi_nomad_plugin.mbe.instrument.FilledSubstrateHolderPDI'
 )
+
+
+@contextmanager
+def holder_operation_lock(holder_entry_id, collection=None):
+    if not isinstance(holder_entry_id, str) or not holder_entry_id:
+        raise ValueError('Missing holder identity.')
+
+    if collection is None:
+        collection = reservation_collection().database.get_collection(
+            'pdi_holder_operation_locks'
+        )
+
+    token = uuid4().hex
+
+    try:
+        collection.insert_one({
+            '_id': holder_entry_id,
+            'token': token,
+            'created_at': datetime.now(timezone.utc),
+        })
+    except DuplicateKeyError:
+        raise GrowthRunConflict(
+            'Holder is currently being modified. Retry later.'
+        ) from None
+
+    try:
+        yield
+    finally:
+        collection.delete_one({
+            '_id': holder_entry_id,
+            'token': token,
+        })
 
 
 def verify_reservation_holder(upload_id, holder_entry_id, user):
@@ -616,15 +650,16 @@ def create_growth_run_router():
         )
 
         try:
-            result = allocate_and_reserve_growth_run(
-                reservation_collection(),
-                counter_collection(),
-                body.machine_prefix,
-                body.upload_id,
-                body.holder_entry_id,
-                str(user.user_id),
-                occupied_ids=collect_native_growth_run_ids(),
-            )
+            with holder_operation_lock(body.holder_entry_id):
+                result = allocate_and_reserve_growth_run(
+                    reservation_collection(),
+                    counter_collection(),
+                    body.machine_prefix,
+                    body.upload_id,
+                    body.holder_entry_id,
+                    str(user.user_id),
+                    occupied_ids=collect_native_growth_run_ids(),
+                )
 
         except GrowthRunConflict:
             raise HTTPException(
@@ -657,39 +692,40 @@ def create_growth_run_router():
         collection = reservation_collection()
 
         try:
-            run = normalize_growth_run_id(
-                body.growth_run_id
-            )
-
-            existing = collection.find_one({'_id': run})
-
-            if existing is None:
-                parsed = parse_growth_run(run)
-
-                if run in collect_native_growth_run_ids():
-                    raise GrowthRunConflict(
-                        'Growth Run ID already occupied.'
-                    )
-
-            result = reserve_growth_run(
-                collection,
-                run,
-                body.upload_id,
-                body.holder_entry_id,
-                str(user.user_id),
-            )
-
-            if (
-                is_regular_growth_run(run)
-                and not (existing or {}).get('is_test', False)
-            ):
-                parsed = parse_growth_run(run)
-
-                initialize_growth_run_counter(
-                    counter_collection(),
-                    parsed['machine_prefix'],
-                    parsed['run_number'],
+            with holder_operation_lock(body.holder_entry_id):
+                run = normalize_growth_run_id(
+                    body.growth_run_id
                 )
+
+                existing = collection.find_one({'_id': run})
+
+                if existing is None:
+                    parsed = parse_growth_run(run)
+
+                    if run in collect_native_growth_run_ids():
+                        raise GrowthRunConflict(
+                            'Growth Run ID already occupied.'
+                        )
+
+                result = reserve_growth_run(
+                    collection,
+                    run,
+                    body.upload_id,
+                    body.holder_entry_id,
+                    str(user.user_id),
+                )
+
+                if (
+                    is_regular_growth_run(run)
+                    and not (existing or {}).get('is_test', False)
+                ):
+                    parsed = parse_growth_run(run)
+
+                    initialize_growth_run_counter(
+                        counter_collection(),
+                        parsed['machine_prefix'],
+                        parsed['run_number'],
+                    )
 
         except GrowthRunConflict:
             raise HTTPException(
