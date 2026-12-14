@@ -29,7 +29,7 @@ function holderPanel(p){
  for(const [k,v] of [['Growth Run ID',d.growth_run_id],['Grower',d.grower],['Date',d.experiment_date_raw],['Holder',d.holder_label],['Experiment reference',d.experiment_ref?'present':'not resolved'],['Revision',d.revision],['State',d.state]])dl.append(el('dt',k),el('dd',v??'—'));
  p.append(dl);
  const layout=el('div',null,'holder-layout'),visual=el('div',null,'holder-visual'),g=el('div',null,'holder');
- for(const pos of ['','B','','E','A','C','','D','']){
+ for(const pos of ['','E','','D','A','B','','C','']){
   if(!pos){g.append(el('div'));continue;}
   const r=(d.positions||[]).find(x=>x.position===pos);
   const box=el('div',null,'pos'+(r?.usage==='substrate'?' filled':r?.usage?.endsWith('_dummy')?' dummy':''));
