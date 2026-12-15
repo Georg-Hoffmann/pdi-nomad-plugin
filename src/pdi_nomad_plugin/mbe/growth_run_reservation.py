@@ -2,11 +2,10 @@
 
 import re
 from contextlib import contextmanager
-from uuid import uuid4
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from pymongo.errors import DuplicateKeyError
-
 
 COLLECTION_NAME = 'pdi_growth_run_reservations'
 
@@ -62,13 +61,10 @@ def reserve_growth_run(
 
             if holder_reservation is not None:
                 raise GrowthRunConflict(
-                    'Filled Holder is already reserved '
-                    'for another Growth Run ID.'
+                    'Filled Holder is already reserved for another Growth Run ID.'
                 ) from None
 
-            raise RuntimeError(
-                'Reservation could not be verified.'
-            )
+            raise RuntimeError('Reservation could not be verified.')
 
         if (
             existing.get('upload_id') != upload_id
@@ -94,9 +90,7 @@ def ensure_reservation_indexes(collection):
         [('holder_entry_id', 1)],
         unique=True,
         name='unique_filled_holder',
-        partialFilterExpression={
-            'holder_entry_id': {'$type': 'string'}
-        }
+        partialFilterExpression={'holder_entry_id': {'$type': 'string'}},
     )
 
 
@@ -107,18 +101,12 @@ def reservation_collection():
     client = infrastructure.mongo_client
 
     if client is None:
-        raise RuntimeError(
-            'NOMAD MongoDB connection is not initialized.'
-        )
+        raise RuntimeError('NOMAD MongoDB connection is not initialized.')
 
-    return client.get_database(
-        config.mongo.db_name
-    ).get_collection(COLLECTION_NAME)
+    return client.get_database(config.mongo.db_name).get_collection(COLLECTION_NAME)
 
 
-FILLED_HOLDER_SCHEMA = (
-    'pdi_nomad_plugin.mbe.instrument.FilledSubstrateHolderPDI'
-)
+FILLED_HOLDER_SCHEMA = 'pdi_nomad_plugin.mbe.instrument.FilledSubstrateHolderPDI'
 
 
 @contextmanager
@@ -134,11 +122,13 @@ def holder_operation_lock(holder_entry_id, collection=None):
     token = uuid4().hex
 
     try:
-        collection.insert_one({
-            '_id': holder_entry_id,
-            'token': token,
-            'created_at': datetime.now(timezone.utc),
-        })
+        collection.insert_one(
+            {
+                '_id': holder_entry_id,
+                'token': token,
+                'created_at': datetime.now(timezone.utc),
+            }
+        )
     except DuplicateKeyError:
         raise GrowthRunConflict(
             'Holder is currently being modified. Retry later.'
@@ -147,10 +137,12 @@ def holder_operation_lock(holder_entry_id, collection=None):
     try:
         yield
     finally:
-        collection.delete_one({
-            '_id': holder_entry_id,
-            'token': token,
-        })
+        collection.delete_one(
+            {
+                '_id': holder_entry_id,
+                'token': token,
+            }
+        )
 
 
 def verify_reservation_holder(upload_id, holder_entry_id, user):
@@ -178,10 +170,7 @@ def verify_reservation_holder(upload_id, holder_entry_id, user):
     entry = result.get('data', {})
     data = entry.get('archive', {}).get('data', {})
 
-    if (
-        entry.get('entry_id') != holder_entry_id
-        or entry.get('upload_id') != upload_id
-    ):
+    if entry.get('entry_id') != holder_entry_id or entry.get('upload_id') != upload_id:
         raise HTTPException(
             status_code=409,
             detail='Filled Holder identity mismatch.',
@@ -205,9 +194,7 @@ def verify_reservation_holder(upload_id, holder_entry_id, user):
     }
 
 
-REGULAR_RUN_PATTERN = re.compile(
-    r'm([0-9])([0-9]{4,})'
-)
+REGULAR_RUN_PATTERN = re.compile(r'm([0-9])([0-9]{4,})')
 
 PREFIX_PATTERN = re.compile(r'm[0-9]')
 
@@ -269,9 +256,7 @@ def growth_run_number(value):
     return parse_growth_run(value)['run_number']
 
 
-def validate_new_growth_run(
-    value, *, is_test=False, allow_test_ids=False
-):
+def validate_new_growth_run(value, *, is_test=False, allow_test_ids=False):
     run = normalize_growth_run_id(value)
 
     if is_test:
@@ -290,10 +275,7 @@ def next_regular_growth_run(
 ):
     prefix = normalize_machine_prefix(machine_prefix)
 
-    excluded = {
-        normalize_growth_run_id(value)
-        for value in excluded_test_ids
-    }
+    excluded = {normalize_growth_run_id(value) for value in excluded_test_ids}
 
     numbers = []
 
@@ -321,9 +303,7 @@ def next_regular_growth_run(
     return format_growth_run(prefix, max(numbers) + 1)
 
 
-EXPERIMENT_SCHEMA = (
-    'pdi_nomad_plugin.mbe.processes.ExperimentMbePDI'
-)
+EXPERIMENT_SCHEMA = 'pdi_nomad_plugin.mbe.processes.ExperimentMbePDI'
 
 
 def collect_native_growth_run_ids():
@@ -348,10 +328,7 @@ def collect_native_growth_run_ids():
 
         result = search.search(
             owner=None,
-            query={
-                'section_defs.definition_qualified_name':
-                    EXPERIMENT_SCHEMA
-            },
+            query={'section_defs.definition_qualified_name': EXPERIMENT_SCHEMA},
             pagination=pagination,
             required=MetadataRequired(
                 include=[
@@ -366,9 +343,7 @@ def collect_native_growth_run_ids():
             entry_id = entry.get('entry_id')
 
             if not entry_id or entry_id in seen_entries:
-                raise RuntimeError(
-                    'Invalid experiment search pagination.'
-                )
+                raise RuntimeError('Invalid experiment search pagination.')
 
             seen_entries.add(entry_id)
 
@@ -399,22 +374,16 @@ def collect_native_growth_run_ids():
 
         if not cursor:
             if len(seen_entries) != result.pagination.total:
-                raise RuntimeError(
-                    'Incomplete native experiment inventory.'
-                )
+                raise RuntimeError('Incomplete native experiment inventory.')
 
             return ids
 
         if cursor in seen_cursors:
-            raise RuntimeError(
-                'Experiment search pagination stalled.'
-            )
+            raise RuntimeError('Experiment search pagination stalled.')
 
         seen_cursors.add(cursor)
 
-    raise RuntimeError(
-        'Native experiment inventory exceeded page limit.'
-    )
+    raise RuntimeError('Native experiment inventory exceeded page limit.')
 
 
 COUNTER_COLLECTION_NAME = 'pdi_growth_run_counters'
@@ -427,18 +396,14 @@ def counter_collection():
     client = infrastructure.mongo_client
 
     if client is None:
-        raise RuntimeError(
-            'NOMAD MongoDB connection is not initialized.'
-        )
+        raise RuntimeError('NOMAD MongoDB connection is not initialized.')
 
-    return client.get_database(
-        config.mongo.db_name
-    ).get_collection(COUNTER_COLLECTION_NAME)
+    return client.get_database(config.mongo.db_name).get_collection(
+        COUNTER_COLLECTION_NAME
+    )
 
 
-def initialize_growth_run_counter(
-    collection, machine_prefix, last_number
-):
+def initialize_growth_run_counter(collection, machine_prefix, last_number):
     """Administrative initialization. Never decrease a counter."""
 
     prefix = normalize_machine_prefix(machine_prefix)
@@ -466,16 +431,12 @@ def allocate_growth_run_number(collection, machine_prefix):
     )
 
     if result is None:
-        raise RuntimeError(
-            'Growth Run counter is not initialized.'
-        )
+        raise RuntimeError('Growth Run counter is not initialized.')
 
-    return format_growth_run(
-        prefix, result['last_number']
-    )
+    return format_growth_run(prefix, result['last_number'])
 
 
-def allocate_and_reserve_growth_run(
+def allocate_and_reserve_growth_run(  # noqa: PLR0917
     reservations,
     counters,
     machine_prefix,
@@ -493,30 +454,21 @@ def allocate_and_reserve_growth_run(
         if not isinstance(value, str) or not value.strip():
             raise ValueError('Incomplete reservation identity.')
 
-    occupied = {
-        normalize_growth_run_id(value)
-        for value in occupied_ids
-    }
+    occupied = {normalize_growth_run_id(value) for value in occupied_ids}
 
     def existing_reservation():
-        existing = reservations.find_one({
-            'holder_entry_id': holder_entry_id
-        })
+        existing = reservations.find_one({'holder_entry_id': holder_entry_id})
 
         if existing is None:
             return None
 
         if existing.get('upload_id') != upload_id:
-            raise GrowthRunConflict(
-                'Filled Holder reservation conflict.'
-            )
+            raise GrowthRunConflict('Filled Holder reservation conflict.')
 
         run = existing['_id']
 
         if not run.startswith(prefix):
-            raise GrowthRunConflict(
-                'Filled Holder belongs to another machine.'
-            )
+            raise GrowthRunConflict('Filled Holder belongs to another machine.')
 
         return {
             'growth_run_id': run,
@@ -532,10 +484,7 @@ def allocate_and_reserve_growth_run(
         return existing
 
     for _ in range(10000):
-
-        run = allocate_growth_run_number(
-            counters, prefix
-        )
+        run = allocate_growth_run_number(counters, prefix)
 
         if run in occupied:
             continue
@@ -550,7 +499,6 @@ def allocate_and_reserve_growth_run(
             )
 
         except GrowthRunConflict:
-
             existing = existing_reservation()
 
             if existing is not None:
@@ -561,16 +509,14 @@ def allocate_and_reserve_growth_run(
 
             raise
 
-    raise RuntimeError(
-        'No free Growth Run ID found within allocation limit.'
-    )
+    raise RuntimeError('No free Growth Run ID found within allocation limit.')
 
 
 def create_growth_run_router():
     from fastapi import APIRouter, Depends, HTTPException
-    from pydantic import BaseModel
     from nomad.app.v1.routers.auth import get_current_user
     from nomad.auth.scopes import Scope
+    from pydantic import BaseModel
 
     router = APIRouter()
 
@@ -597,9 +543,7 @@ def create_growth_run_router():
         try:
             prefix = normalize_machine_prefix(machine_prefix)
         except ValueError as exc:
-            raise HTTPException(
-                status_code=422, detail=str(exc)
-            ) from None
+            raise HTTPException(status_code=422, detail=str(exc)) from None
 
         collection = reservation_collection()
 
@@ -622,19 +566,16 @@ def create_growth_run_router():
             reverse=True,
         )
 
-        counter = counter_collection().find_one(
-            {'_id': prefix}
-        )
+        counter = counter_collection().find_one({'_id': prefix})
 
         return {
             'machine_prefix': prefix,
             'recent_ids': rows[:20],
             'initialized': counter is not None,
             'next_candidate': (
-                format_growth_run(
-                    prefix, counter['last_number'] + 1
-                )
-                if counter is not None else None
+                format_growth_run(prefix, counter['last_number'] + 1)
+                if counter is not None
+                else None
             ),
         }
 
@@ -668,9 +609,7 @@ def create_growth_run_router():
             ) from None
 
         except ValueError as exc:
-            raise HTTPException(
-                status_code=422, detail=str(exc)
-            ) from None
+            raise HTTPException(status_code=422, detail=str(exc)) from None
 
         return {
             'growth_run_id': result['growth_run_id'],
@@ -693,9 +632,7 @@ def create_growth_run_router():
 
         try:
             with holder_operation_lock(body.holder_entry_id):
-                run = normalize_growth_run_id(
-                    body.growth_run_id
-                )
+                run = normalize_growth_run_id(body.growth_run_id)
 
                 existing = collection.find_one({'_id': run})
 
@@ -703,9 +640,7 @@ def create_growth_run_router():
                     parsed = parse_growth_run(run)
 
                     if run in collect_native_growth_run_ids():
-                        raise GrowthRunConflict(
-                            'Growth Run ID already occupied.'
-                        )
+                        raise GrowthRunConflict('Growth Run ID already occupied.')
 
                 result = reserve_growth_run(
                     collection,
@@ -715,9 +650,8 @@ def create_growth_run_router():
                     str(user.user_id),
                 )
 
-                if (
-                    is_regular_growth_run(run)
-                    and not (existing or {}).get('is_test', False)
+                if is_regular_growth_run(run) and not (existing or {}).get(
+                    'is_test', False
                 ):
                     parsed = parse_growth_run(run)
 
@@ -734,9 +668,7 @@ def create_growth_run_router():
             ) from None
 
         except ValueError as exc:
-            raise HTTPException(
-                status_code=422, detail=str(exc)
-            ) from None
+            raise HTTPException(status_code=422, detail=str(exc)) from None
 
         return {
             'growth_run_id': result['growth_run_id'],

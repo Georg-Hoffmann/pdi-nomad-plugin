@@ -2,25 +2,27 @@
 
 from copy import deepcopy
 
-PATHS = frozenset({
-    'supplier',
-    'supplier_id',
-    'charge_id',
-    'crystal_id',
-    'components',
-    'crystal_properties.surface_orientation.hkl_reciprocal',
-    'crystal_properties.miscut.cartesian_miscut.reference_orientation',
-    'geometry',
-    'polishing',
-    'delivery_date',
-    'description',
-    'crystal_properties.bravais_lattices',
-    'electronic_properties.conductivity_type',
-    'electronic_properties.carrier_density',
-    'electronic_properties.carrier_density_deviation',
-    'electronic_properties.electrical_resistivity',
-    'dopants',
-})
+PATHS = frozenset(
+    {
+        'supplier',
+        'supplier_id',
+        'charge_id',
+        'crystal_id',
+        'components',
+        'crystal_properties.surface_orientation.hkl_reciprocal',
+        'crystal_properties.miscut.cartesian_miscut.reference_orientation',
+        'geometry',
+        'polishing',
+        'delivery_date',
+        'description',
+        'crystal_properties.bravais_lattices',
+        'electronic_properties.conductivity_type',
+        'electronic_properties.carrier_density',
+        'electronic_properties.carrier_density_deviation',
+        'electronic_properties.electrical_resistivity',
+        'dopants',
+    }
+)
 
 CLEARABLE = PATHS - {'components'}
 
@@ -64,7 +66,7 @@ def remove(data, path):
 
 
 def empty(v):
-    return v is None or v == '' or v == [] or v == {}
+    return v is None or v == '' or v == [] or v == {}  # noqa: PLR1714
 
 
 def contains_reference(value):
@@ -78,53 +80,40 @@ def contains_reference(value):
     if isinstance(value, list):
         return any(contains_reference(v) for v in value)
 
-    return (
-        isinstance(value, str)
-        and '/archive/' in value
-        and '#data' in value
-    )
+    return isinstance(value, str) and '/archive/' in value and '#data' in value
 
 
 def effective(record, path):
     current = get(record['data'], path)
 
-    return (
-        get(record['raw']['data'], path)
-        if empty(current)
-        else current
-    )
+    return get(record['raw']['data'], path) if empty(current) else current
 
 
 def comparable(path, value):
     if path == 'components' and isinstance(value, list):
         return [
             (v.get('pure_substance') or {}).get('molecular_formula')
-            if isinstance(v, dict) else None
+            if isinstance(v, dict)
+            else None
             for v in value
         ]
 
     if path == 'geometry' and isinstance(value, dict):
         return {
-            k: v for k, v in value.items()
-            if k in (
-                'm_def', 'width', 'length', 'height',
-                'radius', 'central_angle'
-            )
+            k: v
+            for k, v in value.items()
+            if k in ('m_def', 'width', 'length', 'height', 'radius', 'central_angle')
         }
 
     return value
 
 
-def stage_corrections(
-    record, batch, patch, paths, clears=(), scope='matching'
-):
+def stage_corrections(record, batch, patch, paths, clears=(), scope='matching'):  # noqa: PLR0917
     paths = set(paths or [])
     clears = set(clears or [])
 
     if paths - PATHS or clears - CLEARABLE or paths & clears:
-        raise ValueError(
-            'Unknown, conflicting or protected correction field.'
-        )
+        raise ValueError('Unknown, conflicting or protected correction field.')
 
     if scope not in ('matching', 'all'):
         raise ValueError('Unknown correction scope.')
@@ -147,10 +136,9 @@ def stage_corrections(
     corrected, kept, removed = [], [], []
     expected = {}
 
-    is_batch = (
-        record['upload_id'], record['entry_id']
-    ) == (
-        batch['upload_id'], batch['entry_id']
+    is_batch = (record['upload_id'], record['entry_id']) == (
+        batch['upload_id'],
+        batch['entry_id'],
     )
 
     def may_change(path, target):
@@ -160,9 +148,7 @@ def stage_corrections(
             scope == 'all'
             or is_batch
             or empty(old)
-            or comparable(path, old) == comparable(
-                path, effective(batch, path)
-            )
+            or comparable(path, old) == comparable(path, effective(batch, path))
             or comparable(path, old) == comparable(path, target)
         )
 
@@ -170,26 +156,15 @@ def stage_corrections(
 
     coupled = set()
 
-    if (
-        'elemental_composition' in patch
-        and paths & {'components', 'dopants'}
-    ):
-        coupled = {
-            'components',
-            'dopants',
-            'elemental_composition'
-        }
+    if 'elemental_composition' in patch and paths & {'components', 'dopants'}:
+        coupled = {'components', 'dopants', 'elemental_composition'}
 
-        if coupled & clears or not all(
-            not empty(get(patch, p)) for p in coupled
-        ):
+        if coupled & clears or not all(not empty(get(patch, p)) for p in coupled):
             raise ValueError('Incomplete coupled material composition.')
 
         paths |= coupled
 
-        if not all(
-            may_change(p, get(patch, p)) for p in coupled
-        ):
+        if not all(may_change(p, get(patch, p)) for p in coupled):
             for p in coupled:
                 remove(desired, p)
                 kept.append(p + ' (different existing composition)')
@@ -198,16 +173,11 @@ def stage_corrections(
 
     # Preserve a different, unedited child material.
 
-    if (
-        'components' not in paths
-        and not empty(desired.get('components'))
-    ):
+    if 'components' not in paths and not empty(desired.get('components')):
         old = effective(record, 'components')
 
-        if (
-            not empty(old)
-            and comparable('components', old)
-                != comparable('components', desired['components'])
+        if not empty(old) and comparable('components', old) != comparable(
+            'components', desired['components']
         ):
             remove(desired, 'components')
 
@@ -237,22 +207,13 @@ def stage_corrections(
             if empty(raw_old) and empty(norm_old):
                 continue
 
-        elif (
-            comparable(path, old) == comparable(path, new)
-            and (
-                empty(raw_old)
-                or comparable(path, raw_old) == comparable(path, new)
-            )
+        elif comparable(path, old) == comparable(path, new) and (
+            empty(raw_old) or comparable(path, raw_old) == comparable(path, new)
         ):
             continue
 
-        if any(
-            contains_reference(v)
-            for v in (raw_old, norm_old, new)
-        ):
-            raise ValueError(
-                'Correction would modify a reference: ' + path
-            )
+        if any(contains_reference(v) for v in (raw_old, norm_old, new)):
+            raise ValueError('Correction would modify a reference: ' + path)
 
         if path in clears:
             remove(raw, path)
@@ -267,16 +228,9 @@ def stage_corrections(
         if path in ('components', 'dopants'):
             chemistry_changed = True
 
-        item = {
-            'field': path,
-            'old': old,
-            'new': new
-        }
+        item = {'field': path, 'old': old, 'new': new}
 
-        if (
-            not empty(raw_old)
-            and comparable(path, raw_old) != comparable(path, old)
-        ):
+        if not empty(raw_old) and comparable(path, raw_old) != comparable(path, old):
             item['raw_old'] = raw_old
 
         corrected.append(item)
@@ -288,19 +242,19 @@ def stage_corrections(
 
         if not empty(old):
             if contains_reference(old):
-                raise ValueError(
-                    'Elemental composition contains a reference.'
-                )
+                raise ValueError('Elemental composition contains a reference.')
 
             remove(raw, 'elemental_composition')
             remove(norm, 'elemental_composition')
             remove(desired, 'elemental_composition')
 
-            corrected.append({
-                'field': 'elemental_composition',
-                'old': old,
-                'new': 'Recalculate with existing normalizer'
-            })
+            corrected.append(
+                {
+                    'field': 'elemental_composition',
+                    'old': old,
+                    'new': 'Recalculate with existing normalizer',
+                }
+            )
 
     if corrected:
         # Explicitly retain the historical identity.
@@ -313,10 +267,7 @@ def stage_corrections(
         # Preserve an existing normalized parent reference when absent
         # from the original raw file.
 
-        if (
-            empty(raw.get('parent_sample'))
-            and not empty(norm.get('parent_sample'))
-        ):
+        if empty(raw.get('parent_sample')) and not empty(norm.get('parent_sample')):
             raw['parent_sample'] = deepcopy(norm['parent_sample'])
             kept.append('existing normalized parent reference preserved')
 
@@ -340,14 +291,9 @@ def protect_identity(record, result):
     if original.get('metadata') != result.get('metadata'):
         raise ValueError('Archive metadata changed.')
 
-    for key in (
-        'm_def', 'lab_id', 'name',
-        'parent_sample', 'substrates'
-    ):
+    for key in ('m_def', 'lab_id', 'name', 'parent_sample', 'substrates'):
         if not empty(old.get(key)) and new.get(key) != old[key]:
             raise ValueError('Protected field changed: ' + key)
 
-    if new.get('lab_id') not in (
-        None, '', record['data'].get('lab_id')
-    ):
+    if new.get('lab_id') not in (None, '', record['data'].get('lab_id')):
         raise ValueError('Lab ID changed.')

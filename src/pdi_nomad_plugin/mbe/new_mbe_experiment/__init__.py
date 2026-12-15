@@ -10,7 +10,9 @@ class NewMbeExperimentDashboardEntryPoint(DashboardEntryPoint):
 
 new_mbe_experiment = NewMbeExperimentDashboardEntryPoint(
     name='Holder Loading',
-    description='Assign substrates and inserts to a physical holder and save its loadout.',
+    description=(
+        'Assign substrates and inserts to a physical holder and save its loadout.'
+    ),
     id_url_safe='new-mbe-experiment',
     launch_modes=['embedded', 'tab'],
 )

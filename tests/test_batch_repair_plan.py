@@ -1,14 +1,15 @@
 import importlib.util
-from pathlib import Path
-import unittest
 import json
+import sys
+import unittest
+from pathlib import Path
 
 p = (
     Path(__file__).resolve().parents[1]
     / 'src/pdi_nomad_plugin/mbe/substrate_intake/batch_repair.py'
 )
 
-import sys
+
 sys.path.insert(0, str(p.parent))
 
 spec = importlib.util.spec_from_file_location('batch_repair', p)
@@ -27,49 +28,59 @@ def record(e, data, raw=None):
         'entry_hash': 'hash-' + e,
         'mainfile': e + '.archive.json',
         'data': data,
-        'raw': {'data': raw or data}
+        'raw': {'data': raw or data},
     }
 
 
 class BatchRepairTests(unittest.TestCase):
-
     def setUp(self):
-        self.b = record('b', {
-            'm_def': R.BATCH,
-            'lab_id': 'B',
-            'number_of_substrates': 2,
-            'substrates': [ref('a'), ref('c')],
-            'trigger_create_substrate': False
-        }, {
-            'm_def': R.BATCH,
-            'lab_id': 'B',
-            'number_of_substrates': 2,
-            'trigger_create_substrate': True
-        })
+        self.b = record(
+            'b',
+            {
+                'm_def': R.BATCH,
+                'lab_id': 'B',
+                'number_of_substrates': 2,
+                'substrates': [ref('a'), ref('c')],
+                'trigger_create_substrate': False,
+            },
+            {
+                'm_def': R.BATCH,
+                'lab_id': 'B',
+                'number_of_substrates': 2,
+                'trigger_create_substrate': True,
+            },
+        )
 
-        self.a = record('a', {
-            'm_def': R.SUBSTRATE,
-            'lab_id': 'A',
-            'geometry': {'width': 0.005},
-            'processed': True,
-            'description': 'preserve'
-        })
+        self.a = record(
+            'a',
+            {
+                'm_def': R.SUBSTRATE,
+                'lab_id': 'A',
+                'geometry': {'width': 0.005},
+                'processed': True,
+                'description': 'preserve',
+            },
+        )
 
-        self.c = record('c', {
-            'm_def': R.SUBSTRATE,
-            'lab_id': 'C',
-            'components': [R.formula_component('GdScO3')],
-            'parent_sample': ref('b')
-        })
+        self.c = record(
+            'c',
+            {
+                'm_def': R.SUBSTRATE,
+                'lab_id': 'C',
+                'components': [R.formula_component('GdScO3')],
+                'parent_sample': ref('b'),
+            },
+        )
 
     def test_patch_preserves_history(self):
         plan = R.plan_batch(
-            self.b, [self.a, self.c],
+            self.b,
+            [self.a, self.c],
             {
                 'components': [R.formula_component('GdScO3')],
-                'geometry': {'width': 0.01}
+                'geometry': {'width': 0.01},
             },
-            True
+            True,
         )
 
         b, a, c = plan['entries']
@@ -86,21 +97,19 @@ class BatchRepairTests(unittest.TestCase):
         self.assertEqual(ar['lab_id'], 'A')
 
     def test_add_missing_geometry(self):
-        self.a['data']['geometry'] = {
-            'm_def': 'example.SquareCuboid',
-            'width': 0.005
-        }
+        self.a['data']['geometry'] = {'m_def': 'example.SquareCuboid', 'width': 0.005}
 
         plan = R.plan_batch(
-            self.b, [self.a, self.c],
+            self.b,
+            [self.a, self.c],
             {
                 'geometry': {
                     'm_def': 'example.SquareCuboid',
                     'width': 0.01,
-                    'height': 0.0005
+                    'height': 0.0005,
                 }
             },
-            True
+            True,
         )
 
         ar = json.loads(plan['entries'][1]['content'])['data']
@@ -115,22 +124,19 @@ class BatchRepairTests(unittest.TestCase):
             R.plan_batch(self.b, [self.a, self.c], {}, True)
 
     def test_refuse_conflicting_formula(self):
-        self.a['data']['components'] = [
-            R.formula_component('MgO')
-        ]
+        self.a['data']['components'] = [R.formula_component('MgO')]
 
         with self.assertRaises(ValueError):
             R.plan_batch(
-                self.b, [self.a, self.c],
+                self.b,
+                [self.a, self.c],
                 {'components': [R.formula_component('GdScO3')]},
-                True
+                True,
             )
 
     def test_refuse_incomplete_batch(self):
         with self.assertRaises(ValueError):
             R.plan_batch(self.b, [self.a], {}, True)
-
-
 
     def test_explicit_crystal_id_correction(self):
         from copy import deepcopy
@@ -149,10 +155,11 @@ class BatchRepairTests(unittest.TestCase):
         self.c['raw']['data']['crystal_id'] = 'OTHER'
 
         plan = R.plan_batch(
-            self.b, [self.a, self.c],
+            self.b,
+            [self.a, self.c],
             {'crystal_id': 'GdScO3_110K'},
             False,
-            crystal_id_from='OLD'
+            crystal_id_from='OLD',
         )
 
         b, a, c = plan['entries']
@@ -177,9 +184,7 @@ class BatchRepairTests(unittest.TestCase):
         self.a['raw']['data']['crystal_id'] = 'OLD'
 
         plan = R.plan_batch(
-            self.b, [self.a, self.c],
-            {'crystal_id': 'GdScO3_110K'},
-            False
+            self.b, [self.a, self.c], {'crystal_id': 'GdScO3_110K'}, False
         )
 
         b = json.loads(plan['entries'][0]['content'])['data']
@@ -192,13 +197,12 @@ class BatchRepairTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             R.plan_batch(
-                self.b, [self.a, self.c],
+                self.b,
+                [self.a, self.c],
                 {'crystal_id': 'GdScO3_110K'},
                 False,
-                crystal_id_from='STALE'
+                crystal_id_from='STALE',
             )
-
-
 
     def test_correct_complete_metadata(self):
         from copy import deepcopy
@@ -206,23 +210,19 @@ class BatchRepairTests(unittest.TestCase):
         patch = {
             'crystal_id': 'GdScO3_110K',
             'charge_id': '0815_MN1234',
-            'components': [
-                R.formula_component('GdScO3')
-            ],
+            'components': [R.formula_component('GdScO3')],
             'geometry': {
                 'm_def': 'example.SquareCuboid',
                 'width': 0.005,
-                'height': 0.0005
-            }
+                'height': 0.0005,
+            },
         }
 
         for rec in (self.b, self.a):
             for d in (rec['data'], rec['raw']['data']):
                 d['crystal_id'] = 'BAD'
                 d['charge_id'] = 'WRONG'
-                d['components'] = [
-                    R.formula_component('MgO')
-                ]
+                d['components'] = [R.formula_component('MgO')]
 
         self.a['raw']['data'] = deepcopy(self.a['data'])
         self.a['raw']['data'].pop('lab_id')
@@ -231,10 +231,12 @@ class BatchRepairTests(unittest.TestCase):
         self.a['data']['parent_sample'] = ref('b')
 
         plan = R.plan_batch(
-            self.b, [self.a,self.c],
-            patch, False,
+            self.b,
+            [self.a, self.c],
+            patch,
+            False,
             correction_fields=list(patch),
-            correction_scope='all'
+            correction_scope='all',
         )
 
         a = json.loads(plan['entries'][1]['content'])['data']
@@ -248,54 +250,56 @@ class BatchRepairTests(unittest.TestCase):
         self.assertTrue(a['processed'])
 
     def test_preserve_different_geometry(self):
-        old = {
-            'm_def': 'example.SquareCuboid',
-            'width': 0.005,
-            'height': 0.0005
-        }
+        old = {'m_def': 'example.SquareCuboid', 'width': 0.005, 'height': 0.0005}
 
         self.a['data']['geometry'] = old
         self.a['raw']['data']['geometry'] = old
 
         plan = R.plan_batch(
-            self.b,[self.a,self.c],
-            {'geometry': {
-                'm_def': 'example.SquareCuboid',
-                'width': 0.01,
-                'height': 0.0005
-            }},
+            self.b,
+            [self.a, self.c],
+            {
+                'geometry': {
+                    'm_def': 'example.SquareCuboid',
+                    'width': 0.01,
+                    'height': 0.0005,
+                }
+            },
             False,
             correction_fields=['geometry'],
-            correction_scope='matching'
+            correction_scope='matching',
         )
 
         self.assertIsNone(plan['entries'][1]['content'])
 
     def test_remove_incorrect_dopant(self):
-        for d in (self.a['data'],self.a['raw']['data']):
-            d['dopants'] = [{'element':'La'}]
+        for d in (self.a['data'], self.a['raw']['data']):
+            d['dopants'] = [{'element': 'La'}]
 
         plan = R.plan_batch(
-            self.b,[self.a,self.c],
-            {},False,
+            self.b,
+            [self.a, self.c],
+            {},
+            False,
             clear_fields=['dopants'],
-            correction_scope='all'
+            correction_scope='all',
         )
 
         a = json.loads(plan['entries'][1]['content'])['data']
 
-        self.assertNotIn('dopants',a)
-        self.assertEqual(a['lab_id'],'A')
+        self.assertNotIn('dopants', a)
+        self.assertEqual(a['lab_id'], 'A')
         self.assertTrue(a['processed'])
 
     def test_refuse_protected_identity_correction(self):
         with self.assertRaises(ValueError):
             R.plan_batch(
-                self.b,[self.a,self.c],
-                {'lab_id':'NEW'},
+                self.b,
+                [self.a, self.c],
+                {'lab_id': 'NEW'},
                 False,
                 correction_fields=['lab_id'],
-                correction_scope='all'
+                correction_scope='all',
             )
 
 

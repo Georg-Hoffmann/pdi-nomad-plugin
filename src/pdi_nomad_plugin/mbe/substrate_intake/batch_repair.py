@@ -1,20 +1,17 @@
 """Add-only repair of existing PDI substrate archives."""
 
-from copy import deepcopy
 import hashlib
 import json
-from pathlib import PurePosixPath
 import re
+from copy import deepcopy
+from pathlib import PurePosixPath
+
 import yaml
 
 if __package__:
-    from .metadata_correction import (
-        stage_corrections, merge_expected, protect_identity
-    )
+    from .metadata_correction import merge_expected, protect_identity, stage_corrections
 else:
-    from metadata_correction import (
-        stage_corrections, merge_expected, protect_identity
-    )
+    from metadata_correction import merge_expected, protect_identity, stage_corrections
 
 BATCH = 'pdi_nomad_plugin.mbe.materials.SubstrateBatchMbe'
 SUBSTRATE = 'pdi_nomad_plugin.mbe.materials.SubstrateMbe'
@@ -27,10 +24,7 @@ def formula_component(formula):
     return {
         'm_def': COMPONENT,
         'mass_fraction': 1.0,
-        'pure_substance': {
-            'm_def': SUBSTANCE,
-            'molecular_formula': formula
-        }
+        'pure_substance': {'m_def': SUBSTANCE, 'molecular_formula': formula},
     }
 
 
@@ -38,10 +32,14 @@ def identity(ref):
     if isinstance(ref, dict):
         ref = ref.get('reference')
 
-    match = re.search(
-        r'(?:^|/)uploads/([-_A-Za-z0-9]+)/archive/([-_A-Za-z0-9]+)#/?data$',
-        ref or ''
-    ) if isinstance(ref, str) else None
+    match = (
+        re.search(
+            r'(?:^|/)uploads/([-_A-Za-z0-9]+)/archive/([-_A-Za-z0-9]+)#/?data$',
+            ref or '',
+        )
+        if isinstance(ref, str)
+        else None
+    )
 
     if not match:
         raise ValueError('Unverified archive reference: ' + str(ref))
@@ -65,21 +63,19 @@ def membership(data):
 
 
 def empty(value):
-    return value is None or value == '' or value == [] or value == {}
+    return value is None or value == '' or value == [] or value == {}  # noqa: PLR1714
 
 
 def formula(data):
     for component in data.get('components') or []:
         if isinstance(component, dict):
-            value = (component.get('pure_substance') or {}).get(
-                'molecular_formula'
-            )
+            value = (component.get('pure_substance') or {}).get('molecular_formula')
             if value:
                 return value
     return None
 
 
-def add_missing(raw, normalized, patch, path='', added=None, kept=None):
+def add_missing(raw, normalized, patch, path='', added=None, kept=None):  # noqa: PLR0917
     """Add missing properties without replacing existing properties."""
 
     added = [] if added is None else added
@@ -91,35 +87,23 @@ def add_missing(raw, normalized, patch, path='', added=None, kept=None):
         normalized_value = normalized.get(key)
 
         if key == 'geometry' and isinstance(value, dict):
-            dimensions = (
-                'width', 'length', 'height', 'radius', 'central_angle'
-            )
+            dimensions = ('width', 'length', 'height', 'radius', 'central_angle')
 
-            current = [
-                v for v in (old, normalized_value)
-                if isinstance(v, dict)
-            ]
+            current = [v for v in (old, normalized_value) if isinstance(v, dict)]
 
             has_dimensions = any(
-                any(not empty(v.get(k)) for k in dimensions)
-                for v in current
+                any(not empty(v.get(k)) for k in dimensions) for v in current
             )
 
             if not has_dimensions and all(
-                empty(v) or isinstance(v, dict)
-                for v in (old, normalized_value)
+                empty(v) or isinstance(v, dict) for v in (old, normalized_value)
             ):
-                if all(
-                    not set(v) - {'m_def'} - set(dimensions)
-                    for v in current
-                ):
+                if all(not set(v) - {'m_def'} - set(dimensions) for v in current):
                     raw[key] = deepcopy(value)
                     added.append(name)
                     continue
 
-            types = {
-                v['m_def'] for v in current if v.get('m_def')
-            }
+            types = {v['m_def'] for v in current if v.get('m_def')}
 
             if types != {value.get('m_def')}:
                 kept.append(name)
@@ -130,10 +114,7 @@ def add_missing(raw, normalized, patch, path='', added=None, kept=None):
             if not nested.get('m_def'):
                 nested['m_def'] = value['m_def']
 
-            add_missing(
-                nested, normalized_value or {}, value,
-                name + '.', added, kept
-            )
+            add_missing(nested, normalized_value or {}, value, name + '.', added, kept)
 
             if nested != old:
                 raw[key] = nested
@@ -145,9 +126,7 @@ def add_missing(raw, normalized, patch, path='', added=None, kept=None):
                 kept.append(name)
                 continue
 
-            if not empty(normalized_value) and not isinstance(
-                normalized_value, dict
-            ):
+            if not empty(normalized_value) and not isinstance(normalized_value, dict):
                 kept.append(name)
                 continue
 
@@ -163,10 +142,7 @@ def add_missing(raw, normalized, patch, path='', added=None, kept=None):
 
             nested = deepcopy(old) if isinstance(old, dict) else {}
 
-            add_missing(
-                nested, normalized_value or {}, value,
-                name + '.', added, kept
-            )
+            add_missing(nested, normalized_value or {}, value, name + '.', added, kept)
 
             if nested and nested != old:
                 raw[key] = nested
@@ -175,7 +151,7 @@ def add_missing(raw, normalized, patch, path='', added=None, kept=None):
             raw[key] = deepcopy(value)
             added.append(name)
 
-        elif old != value and normalized_value != value:
+        elif old != value and normalized_value != value:  # noqa: PLR1714
             kept.append(name)
 
     return added, kept
@@ -186,8 +162,7 @@ def supplement_dopants(raw, normalized, requested, added, kept):
 
     def by_element(rows):
         if not isinstance(rows, list) or any(
-            not isinstance(r, dict) or not r.get('element')
-            for r in rows
+            not isinstance(r, dict) or not r.get('element') for r in rows
         ):
             raise ValueError('Existing dopants need manual review.')
 
@@ -201,9 +176,7 @@ def supplement_dopants(raw, normalized, requested, added, kept):
     current = raw.get('dopants') or []
     processed = normalized.get('dopants') or []
 
-    a, b, wanted = map(
-        by_element, (current, processed, requested)
-    )
+    a, b, wanted = map(by_element, (current, processed, requested))
 
     if set(a) != set(b):
         raise ValueError('Raw and processed dopant identity differs.')
@@ -219,10 +192,7 @@ def supplement_dopants(raw, normalized, requested, added, kept):
             added.append(path)
 
         else:
-            add_missing(
-                by_name[element], b[element], values,
-                path + '.', added, kept
-            )
+            add_missing(by_name[element], b[element], values, path + '.', added, kept)
 
     if result != current:
         raw['dopants'] = result
@@ -231,19 +201,13 @@ def supplement_dopants(raw, normalized, requested, added, kept):
     return None
 
 
-def repair_document(
-    record, patch, batch_record, link_parents, crystal_id_from=None
-):
+def repair_document(record, patch, batch_record, link_parents, crystal_id_from=None):
     original = record['raw']
     result = deepcopy(original)
     raw = result['data']
     normalized = record['data']
 
-    root = (
-        BATCH
-        if record['entry_id'] == batch_record['entry_id']
-        else SUBSTRATE
-    )
+    root = BATCH if record['entry_id'] == batch_record['entry_id'] else SUBSTRATE
 
     if raw.get('m_def') != root or normalized.get('m_def') != root:
         raise ValueError('Unexpected substrate schema.')
@@ -267,9 +231,7 @@ def repair_document(
         processed_id = normalized.get('crystal_id')
 
         if raw_id and processed_id and raw_id != processed_id:
-            raise ValueError(
-                'Raw and processed Crystal ID differ: ' + original_lab_id
-            )
+            raise ValueError('Raw and processed Crystal ID differ: ' + original_lab_id)
 
         current = processed_id or raw_id
 
@@ -293,7 +255,9 @@ def repair_document(
             if current and current != requested_formula:
                 raise ValueError(
                     'Conflicting chemical formula on '
-                    + original_lab_id + ': ' + str(current)
+                    + original_lab_id
+                    + ': '
+                    + str(current)
                 )
 
         if not formula(raw):
@@ -302,14 +266,9 @@ def repair_document(
             if not current or (
                 len(current) == 1
                 and isinstance(current[0], dict)
-                and all(
-                    empty(v) for k, v in current[0].items()
-                    if k != 'm_def'
-                )
+                and all(empty(v) for k, v in current[0].items() if k != 'm_def')
             ):
-                raw['components'] = [
-                    formula_component(requested_formula)
-                ]
+                raw['components'] = [formula_component(requested_formula)]
 
             elif (
                 len(current) == 1
@@ -320,17 +279,12 @@ def repair_document(
                 component = current[0]
                 component.setdefault('mass_fraction', 1.0)
                 component.setdefault('pure_substance', {})
-                component['pure_substance'].setdefault(
-                    'm_def', SUBSTANCE
-                )
-                component['pure_substance']['molecular_formula'] = (
-                    requested_formula
-                )
+                component['pure_substance'].setdefault('m_def', SUBSTANCE)
+                component['pure_substance']['molecular_formula'] = requested_formula
 
             else:
                 raise ValueError(
-                    'Existing component structure requires review: '
-                    + original_lab_id
+                    'Existing component structure requires review: ' + original_lab_id
                 )
 
             added.append('components.pure_substance.molecular_formula')
@@ -339,21 +293,14 @@ def repair_document(
     if 'elemental_composition' in desired:
         for key in ('dopants', 'elemental_composition'):
             for source in (raw, normalized):
-                if (
-                    not empty(source.get(key))
-                    and source[key] != desired.get(key)
-                ):
+                if not empty(source.get(key)) and source[key] != desired.get(key):
                     raise ValueError(
-                        'Existing composition requires review: '
-                        + original_lab_id
+                        'Existing composition requires review: ' + original_lab_id
                     )
 
     requested_dopants = desired.pop('dopants', None)
 
-    add_missing(
-        raw, normalized, desired,
-        added=added, kept=kept
-    )
+    add_missing(raw, normalized, desired, added=added, kept=kept)
 
     expected['fields'] = {}
 
@@ -372,9 +319,7 @@ def repair_document(
         target[parts[-1]] = deepcopy(value[parts[-1]])
 
     if requested_dopants is not None:
-        dopants = supplement_dopants(
-            raw, normalized, requested_dopants, added, kept
-        )
+        dopants = supplement_dopants(raw, normalized, requested_dopants, added, kept)
 
         if dopants is not None:
             expected['dopants'] = dopants
@@ -386,9 +331,7 @@ def repair_document(
         if raw_refs and [identity(r) for r in raw_refs] != refs:
             raise ValueError('Existing batch references differ.')
 
-        if raw.get('number_of_substrates') != normalized[
-            'number_of_substrates'
-        ]:
+        if raw.get('number_of_substrates') != normalized['number_of_substrates']:
             raise ValueError('Batch counts differ.')
 
         if not raw_refs:
@@ -403,30 +346,25 @@ def repair_document(
         expected['children'] = refs
 
     elif link_parents:
-        target = (
-            batch_record['upload_id'],
-            batch_record['entry_id']
-        )
+        target = (batch_record['upload_id'], batch_record['entry_id'])
 
         for source in (raw, normalized):
             parent = source.get('parent_sample')
 
             if not empty(parent) and identity(parent) != target:
                 raise ValueError(
-                    'Existing physical parent must be preserved: '
-                    + original_lab_id
+                    'Existing physical parent must be preserved: ' + original_lab_id
                 )
 
         if empty(raw.get('parent_sample')):
             raw['parent_sample'] = {
                 'reference': (
-                    '../uploads/' + target[0]
-                    + '/archive/' + target[1] + '#data'
+                    '../uploads/' + target[0] + '/archive/' + target[1] + '#data'
                 ),
                 'name': (
                     batch_record['data'].get('lab_id')
                     or batch_record['data'].get('name')
-                )
+                ),
             }
 
             added.append('parent_sample')
@@ -444,10 +382,15 @@ def repair_document(
     return result, added, kept, expected
 
 
-def plan_batch(
-    batch, children, patch, link_parents, crystal_id_from=None,
-    correction_fields=(), clear_fields=(),
-    correction_scope='matching'
+def plan_batch(  # noqa: PLR0917
+    batch,
+    children,
+    patch,
+    link_parents,
+    crystal_id_from=None,
+    correction_fields=(),
+    clear_fields=(),
+    correction_scope='matching',
 ):
     if crystal_id_from is not None and (correction_fields or clear_fields):
         raise ValueError('Conflicting correction modes.')
@@ -460,9 +403,7 @@ def plan_batch(
             raise ValueError('Missing original Crystal ID.')
 
         if batch['data'].get('crystal_id') != crystal_id_from:
-            raise ValueError(
-                'Original batch Crystal ID changed. Reload the batch.'
-            )
+            raise ValueError('Original batch Crystal ID changed. Reload the batch.')
 
         if (
             not isinstance(patch.get('crystal_id'), str)
@@ -473,35 +414,33 @@ def plan_batch(
 
     refs = membership(batch['data'])
 
-    if (
-        {(c['upload_id'], c['entry_id']) for c in children} != set(refs)
-        or len(children) != len(refs)
-    ):
+    if {(c['upload_id'], c['entry_id']) for c in children} != set(refs) or len(
+        children
+    ) != len(refs):
         raise ValueError('Batch membership changed or is incomplete.')
 
     rows = []
 
     for record in [batch, *children]:
-
         candidate = record
         applicable = patch
         changes, preserved, removed = [], [], []
         checks = {}
 
         if correction_fields or clear_fields:
-            (
-                candidate, applicable, changes,
-                preserved, checks, removed
-            ) = stage_corrections(
-                record, batch, patch,
-                correction_fields,
-                clear_fields,
-                correction_scope
+            (candidate, applicable, changes, preserved, checks, removed) = (
+                stage_corrections(
+                    record,
+                    batch,
+                    patch,
+                    correction_fields,
+                    clear_fields,
+                    correction_scope,
+                )
             )
 
         result, added, kept, expected = repair_document(
-            candidate, applicable, batch, link_parents,
-            crystal_id_from=crystal_id_from
+            candidate, applicable, batch, link_parents, crystal_id_from=crystal_id_from
         )
 
         kept.extend(preserved)
@@ -520,12 +459,9 @@ def plan_batch(
                 expected['geometry_type'] = checks['geometry'].get('m_def')
 
         if record['data'].get('parent_sample'):
-            expected['parent'] = identity(
-                record['data']['parent_sample']
-            )
+            expected['parent'] = identity(record['data']['parent_sample'])
 
         protect_identity(record, result)
-
 
         changed = result != record['raw']
         filename = record['mainfile']
@@ -534,13 +470,10 @@ def plan_batch(
         if changed:
             if filename.endswith('.json'):
                 content = json.dumps(
-                    result, ensure_ascii=False,
-                    indent=2, allow_nan=False
+                    result, ensure_ascii=False, indent=2, allow_nan=False
                 )
             else:
-                content = yaml.safe_dump(
-                    result, sort_keys=False, allow_unicode=True
-                )
+                content = yaml.safe_dump(result, sort_keys=False, allow_unicode=True)
 
         old_crystal = record['data'].get('crystal_id')
         new_crystal = result['data'].get('crystal_id')
@@ -554,31 +487,27 @@ def plan_batch(
                 and new_crystal == patch.get('crystal_id')
                 and old_crystal != new_crystal
             ):
-                correction = {
-                    'old': old_crystal,
-                    'new': new_crystal
-                }
+                correction = {'old': old_crystal, 'new': new_crystal}
 
-            elif (
-                old_crystal
-                and old_crystal != patch.get('crystal_id')
-            ):
+            elif old_crystal and old_crystal != patch.get('crystal_id'):
                 retained_crystal_id = old_crystal
 
-        rows.append({
-            'metadata_corrections': changes,
-            'correction': correction,
-            'retained_crystal_id': retained_crystal_id,
-            'upload_id': record['upload_id'],
-            'entry_id': record['entry_id'],
-            'mainfile': filename,
-            'entry_hash': record['entry_hash'],
-            'lab_id': record['data']['lab_id'],
-            'added': added,
-            'kept': kept,
-            'content': content,
-            'expected': expected
-        })
+        rows.append(
+            {
+                'metadata_corrections': changes,
+                'correction': correction,
+                'retained_crystal_id': retained_crystal_id,
+                'upload_id': record['upload_id'],
+                'entry_id': record['entry_id'],
+                'mainfile': filename,
+                'entry_hash': record['entry_hash'],
+                'lab_id': record['data']['lab_id'],
+                'added': added,
+                'kept': kept,
+                'content': content,
+                'expected': expected,
+            }
+        )
 
     fingerprint = hashlib.sha256(
         json.dumps(rows, sort_keys=True, default=str).encode()
@@ -587,7 +516,7 @@ def plan_batch(
     return {
         'entries': rows,
         'fingerprint': fingerprint,
-        'writes': sum(row['content'] is not None for row in rows)
+        'writes': sum(row['content'] is not None for row in rows),
     }
 
 
@@ -623,15 +552,11 @@ def read_record(uid, eid, user):
 
     with ctx.raw_file(str(mainfile), 'rt') as file:
         raw = (
-            json.load(file)
-            if mainfile.name.endswith('.json')
-            else yaml.safe_load(file)
+            json.load(file) if mainfile.name.endswith('.json') else yaml.safe_load(file)
         )
 
     response = entries.answer_entry_archive_request(
-        query={'entry_id': eid},
-        required={'data': '*'},
-        user=user
+        query={'entry_id': eid}, required={'data': '*'}, user=user
     )
 
     row = response.get('data', {})
@@ -654,15 +579,21 @@ def read_record(uid, eid, user):
         'entry_hash': entry_hash,
         'mainfile': str(mainfile),
         'raw': raw,
-        'data': data
+        'data': data,
     }
 
 
-def prepare_batch(
-    uid, eid, child_ids, patch, link_parents, user,
+def prepare_batch(  # noqa: PLR0917
+    uid,
+    eid,
+    child_ids,
+    patch,
+    link_parents,
+    user,
     crystal_id_from=None,
-    correction_fields=(), clear_fields=(),
-    correction_scope='matching'
+    correction_fields=(),
+    clear_fields=(),
+    correction_scope='matching',
 ):
     batch = read_record(uid, eid, user)
 
@@ -671,21 +602,18 @@ def prepare_batch(
 
     refs = membership(batch['data'])
 
-    if (
-        len(child_ids) != len(refs)
-        or set(child_ids) != {cid for _, cid in refs}
-    ):
+    if len(child_ids) != len(refs) or set(child_ids) != {cid for _, cid in refs}:
         raise ValueError('Batch membership differs from verified preview.')
 
-    children = [
-        read_record(cuid, cid, user)
-        for cuid, cid in refs
-    ]
+    children = [read_record(cuid, cid, user) for cuid, cid in refs]
 
     return plan_batch(
-        batch, children, patch, link_parents,
+        batch,
+        children,
+        patch,
+        link_parents,
         crystal_id_from=crystal_id_from,
         correction_fields=correction_fields,
         clear_fields=clear_fields,
-        correction_scope=correction_scope
+        correction_scope=correction_scope,
     )

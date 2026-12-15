@@ -5,7 +5,6 @@ import json
 import os
 import re
 import tempfile
-
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -56,14 +55,10 @@ def equal(a, b):
         return False
 
     if isinstance(a, dict):
-        return a.keys() == b.keys() and all(
-            equal(a[key], b[key]) for key in a
-        )
+        return a.keys() == b.keys() and all(equal(a[key], b[key]) for key in a)
 
     if isinstance(a, list):
-        return len(a) == len(b) and all(
-            equal(x, y) for x, y in zip(a, b)
-        )
+        return len(a) == len(b) and all(equal(x, y) for x, y in zip(a, b))
 
     return a == b
 
@@ -91,9 +86,7 @@ def validate_envelope(envelope, run, holder_ref):
     ):
         raise ValueError('ELN document identity mismatch.')
 
-    if document.get('state') not in (
-        'draft', 'running', 'finalizing', 'closed_nomad'
-    ):
+    if document.get('state') not in ('draft', 'running', 'finalizing', 'closed_nomad'):
         raise ValueError('Invalid ELN state.')
 
     revision = document.get('revision')
@@ -130,9 +123,7 @@ def atomic_write(path, envelope):
 
         os.replace(temp_path, path)
 
-        directory_fd = os.open(
-            path.parent, os.O_RDONLY | os.O_DIRECTORY
-        )
+        directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
 
         try:
             os.fsync(directory_fd)
@@ -216,8 +207,7 @@ def validate_transition(old, new):
         raise ELNConflict('Finalization timestamp cannot change.')
 
     if not equal(
-        before.get('physical_holder_snapshot'),
-        f.get('physical_holder_snapshot')
+        before.get('physical_holder_snapshot'), f.get('physical_holder_snapshot')
     ):
         raise ELNConflict('Physical holder snapshot cannot change.')
 
@@ -267,13 +257,9 @@ def save_envelope(path, run, holder_ref, document, expected):
             validate_envelope(latest, run, holder_ref)
 
         if not equal(latest, expected):
-            raise ELNConflict(
-                'ELN changed by another writer. Reload before saving.'
-            )
+            raise ELNConflict('ELN changed by another writer. Reload before saving.')
 
-        if latest is not None and equal(
-            latest['document'], document
-        ):
+        if latest is not None and equal(latest['document'], document):
             return latest
 
         if latest is not None:
@@ -282,28 +268,20 @@ def save_envelope(path, run, holder_ref, document, expected):
             if old['state'] == 'closed_nomad':
                 raise ELNConflict('Finalized ELN is read-only.')
 
-            if (
-                old['state'] == 'finalizing'
-                and document.get('state') not in (
-                    'finalizing', 'closed_nomad'
-                )
+            if old['state'] == 'finalizing' and document.get('state') not in (
+                'finalizing',
+                'closed_nomad',
             ):
-                raise ELNConflict(
-                    'Cannot reopen an active finalization.'
-                )
+                raise ELNConflict('Cannot reopen an active finalization.')
 
             if document.get('revision', -1) <= old['revision']:
-                raise ELNConflict(
-                    'ELN revision must increase.'
-                )
+                raise ELNConflict('ELN revision must increase.')
 
         envelope = {
             'kind': 'pdi-eln-draft',
             'run': run,
             'holder_ref': holder_ref,
-            'save_index': (
-                latest['save_index'] if latest else 0
-            ) + 1,
+            'save_index': (latest['save_index'] if latest else 0) + 1,
             'saved_at': datetime.now(timezone.utc).isoformat(),
             'document': document,
         }
@@ -327,16 +305,16 @@ def save_envelope(path, run, holder_ref, document, expected):
 
 def create_eln_persistence_router():
     from fastapi import APIRouter, Depends, HTTPException
-    from pydantic import BaseModel
+    from fsspec.implementations.local import LocalFileSystem
     from nomad.app.v1.routers.auth import get_current_user
     from nomad.auth.scopes import Scope
-    from nomad.files import UploadFiles, StagingUploadFiles
-    from fsspec.implementations.local import LocalFileSystem
+    from nomad.files import StagingUploadFiles, UploadFiles
+    from pydantic import BaseModel
 
     from pdi_nomad_plugin.mbe.growth_run_reservation import (
         normalize_growth_run_id,
-        verify_reservation_holder,
         reservation_collection,
+        verify_reservation_holder,
     )
 
     router = APIRouter()
@@ -360,20 +338,18 @@ def create_eln_persistence_router():
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
-        verify_reservation_holder(
-            body.upload_id, body.holder_entry_id, user
+        verify_reservation_holder(body.upload_id, body.holder_entry_id, user)
+
+        reservation = reservation_collection().find_one(
+            {
+                '_id': run,
+                'upload_id': body.upload_id,
+                'holder_entry_id': body.holder_entry_id,
+            }
         )
 
-        reservation = reservation_collection().find_one({
-            '_id': run,
-            'upload_id': body.upload_id,
-            'holder_entry_id': body.holder_entry_id,
-        })
-
         if reservation is None:
-            raise HTTPException(
-                409, 'Growth Run reservation conflict.'
-            )
+            raise HTTPException(409, 'Growth Run reservation conflict.')
 
         files = UploadFiles.get(body.upload_id)
 
@@ -384,31 +360,23 @@ def create_eln_persistence_router():
             raise HTTPException(409, 'Upload is frozen.')
 
         if not isinstance(files._fs, LocalFileSystem):
-            raise HTTPException(
-                503, 'Unsupported ELN storage backend.'
-            )
+            raise HTTPException(503, 'Unsupported ELN storage backend.')
 
-        holder_ref = (
-            f'../uploads/{body.upload_id}'
-            f'/archive/{body.holder_entry_id}#data'
-        )
+        holder_ref = f'../uploads/{body.upload_id}/archive/{body.holder_entry_id}#data'
 
-        path = Path(
-            files.raw_file_object(filename_for_run(run)).os_path
-        )
+        path = Path(files.raw_file_object(filename_for_run(run)).os_path)
 
         # Prevent accidental creation beside unmigrated revisions.
-        if not path.exists() and any(
-            path.parent.glob(f'pdi_eln__{run}__r*.json')
-        ):
-            raise HTTPException(
-                409, 'Legacy ELN requires migration.'
-            )
+        if not path.exists() and any(path.parent.glob(f'pdi_eln__{run}__r*.json')):
+            raise HTTPException(409, 'Legacy ELN requires migration.')
 
         try:
             return save_envelope(
-                path, run, holder_ref,
-                body.document, body.expected,
+                path,
+                run,
+                holder_ref,
+                body.document,
+                body.expected,
             )
         except ELNConflict as exc:
             raise HTTPException(409, str(exc)) from None

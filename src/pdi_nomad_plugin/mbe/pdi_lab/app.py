@@ -5,11 +5,21 @@ from importlib.metadata import version
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from nomad.config import config
-from starlette.concurrency import run_in_threadpool
 from nomad.utils import hash as nomad_hash
+from starlette.concurrency import run_in_threadpool
+
+from pdi_nomad_plugin.mbe.growth_run_reservation import (
+    create_growth_run_router,
+)
+from pdi_nomad_plugin.mbe.holder_loadout_update import (
+    create_holder_update_router,
+)
+from pdi_nomad_plugin.mbe.pdi_lab.eln_persistence import (
+    create_eln_persistence_router,
+)
 
 NOMAD_GUI_V2_MAJOR = 2
 
@@ -17,9 +27,6 @@ BASE_DIR = Path(__file__).resolve().parent
 TEMPLATE_DIR = BASE_DIR / 'templates'
 STATIC_DIR = BASE_DIR / 'static'
 
-from pdi_nomad_plugin.mbe.holder_loadout_update import (
-    create_holder_update_router,
-)
 
 app = FastAPI()
 
@@ -33,19 +40,11 @@ if _h5web_dir.is_dir():
     )
 app.include_router(create_holder_update_router())
 
-from pdi_nomad_plugin.mbe.pdi_lab.eln_persistence import (
-    create_eln_persistence_router,
-)
 
 app.include_router(create_eln_persistence_router())
 
 
-from pdi_nomad_plugin.mbe.growth_run_reservation import (
-    create_growth_run_router,
-)
-
 app.include_router(create_growth_run_router())
-
 
 
 def dashboard_config_script():
@@ -130,7 +129,6 @@ async def samples():
         html.replace('</head>', injection + '</head>', 1),
         ('sample_lifecycle.js', 'sample_details.js'),
     )
-
 
 
 @app.get('/eln', response_class=HTMLResponse)
@@ -239,9 +237,7 @@ async def eln_nomad_javascript():
 
 @app.get('/static/eln_ui.js')
 async def eln_ui_javascript():
-    return FileResponse(
-        STATIC_DIR / 'eln_ui.js', media_type='application/javascript'
-    )
+    return FileResponse(STATIC_DIR / 'eln_ui.js', media_type='application/javascript')
 
 
 @app.get('/static/pdi-lab-logo-420.png')

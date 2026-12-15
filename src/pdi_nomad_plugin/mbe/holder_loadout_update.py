@@ -49,9 +49,7 @@ def build_updated_holder(raw, expected_positions, requested_positions):
     old_positions = data.get('positions')
 
     if old_positions != expected_positions:
-        raise HolderUpdateConflict(
-            'Holder has changed. Reload before updating.'
-        )
+        raise HolderUpdateConflict('Holder has changed. Reload before updating.')
 
     old = positions_by_name(old_positions)
     requested = positions_by_name(requested_positions)
@@ -126,6 +124,7 @@ def archive_reference(value, default_upload):
 
 def read_raw_holder(upload_id, mainfile):
     import json
+
     from nomad.files import UploadFiles
 
     files = UploadFiles.get(upload_id)
@@ -139,9 +138,10 @@ def read_raw_holder(upload_id, mainfile):
 
 def verify_current_holder(physical_id, holder_id):
     from datetime import datetime, timezone
+
     from nomad import search
-    from nomad.files import UploadFiles
     from nomad.app.v1.models import MetadataPagination, MetadataRequired
+    from nomad.files import UploadFiles
 
     filled = 'pdi_nomad_plugin.mbe.instrument.FilledSubstrateHolderPDI'
     experiment = 'pdi_nomad_plugin.mbe.processes.ExperimentMbePDI'
@@ -163,9 +163,7 @@ def verify_current_holder(physical_id, holder_id):
                 owner=None,
                 query={'section_defs.definition_qualified_name': schema},
                 pagination=pagination,
-                required=MetadataRequired(
-                    include=['entry_id', 'upload_id']
-                ),
+                required=MetadataRequired(include=['entry_id', 'upload_id']),
             )
 
             for row in result.data:
@@ -257,18 +255,14 @@ def validate_position_references(positions, upload_id, user):
                 user=user,
             )['data']
 
-            if (
-                result.get('upload_id') != uid
-                or result.get('entry_id') != eid
-            ):
+            if result.get('upload_id') != uid or result.get('entry_id') != eid:
                 raise ValueError('Resource identity mismatch.')
 
 
 def occupancy_signature(positions, upload_id):
     return {
         name: tuple(
-            archive_reference(position[key], upload_id)
-            if position.get(key) else None
+            archive_reference(position[key], upload_id) if position.get(key) else None
             for key in ('substrate', 'insert_reduction')
         )
         for name, position in positions_by_name(positions).items()
@@ -306,9 +300,9 @@ def create_holder_update_router():
 
     from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
     from fastapi.params import Depends as DependsParameter
+    from nomad.app.v1.routers import entries, uploads
     from pydantic import BaseModel
     from starlette.concurrency import run_in_threadpool
-    from nomad.app.v1.routers import entries, uploads
 
     from pdi_nomad_plugin.mbe.growth_run_reservation import (
         GrowthRunConflict,
@@ -320,14 +314,16 @@ def create_holder_update_router():
     router = APIRouter()
 
     native_write = next(
-        route.endpoint for route in uploads.router.routes
+        route.endpoint
+        for route in uploads.router.routes
         if route.endpoint.__name__ == 'put_upload_raw_path'
     )
 
     annotation = inspect.signature(native_write).parameters['user'].annotation
 
     authenticate = next(
-        arg.dependency for arg in get_args(annotation)
+        arg.dependency
+        for arg in get_args(annotation)
         if isinstance(arg, DependsParameter)
     )
 
@@ -364,20 +360,14 @@ def create_holder_update_router():
 
         try:
             with holder_operation_lock(eid):
-                if reservation_collection().find_one(
-                    {'holder_entry_id': eid}
-                ):
-                    raise HolderUpdateConflict(
-                        'Holder already reserved for an ELN.'
-                    )
+                if reservation_collection().find_one({'holder_entry_id': eid}):
+                    raise HolderUpdateConflict('Holder already reserved for an ELN.')
 
                 upload = uploads._get_upload_with_write_access(uid, user)
                 entry = upload.get_entry(eid)
 
                 if not entry or not entry.entry_hash:
-                    raise HolderUpdateConflict(
-                        'Current entry hash unavailable.'
-                    )
+                    raise HolderUpdateConflict('Current entry hash unavailable.')
 
                 mainfile = PurePosixPath(entry.mainfile)
 
@@ -404,21 +394,14 @@ def create_holder_update_router():
                 if physical.get('upload_id') != physical_uid:
                     raise HolderUpdateConflict('Physical holder mismatch.')
 
-                tags = set(
-                    physical['archive']['data'].get('tags', [])
-                )
+                tags = set(physical['archive']['data'].get('tags', []))
 
-                if (
-                    'filled' not in tags
-                    or tags.intersection({'empty', 'grown'})
-                ):
+                if 'filled' not in tags or tags.intersection({'empty', 'grown'}):
                     raise HolderUpdateConflict(
                         'Physical holder is not in Filled state.'
                     )
 
-                await run_in_threadpool(
-                    verify_current_holder, physical_id, eid
-                )
+                await run_in_threadpool(verify_current_holder, physical_id, eid)
 
                 updated = build_updated_holder(
                     raw, body.expected_positions, body.positions
@@ -426,7 +409,9 @@ def create_holder_update_router():
 
                 await run_in_threadpool(
                     validate_position_references,
-                    updated['data']['positions'], uid, user
+                    updated['data']['positions'],
+                    uid,
+                    user,
                 )
 
                 if updated != raw:
@@ -443,7 +428,8 @@ def create_holder_update_router():
                         await native_write(
                             request=request,
                             upload_id=uid,
-                            path='' if str(mainfile.parent) == '.'
+                            path=''
+                            if str(mainfile.parent) == '.'
                             else str(mainfile.parent),
                             user=user,
                             file=[file],
@@ -465,7 +451,10 @@ def create_holder_update_router():
 
                 await run_in_threadpool(
                     verify_processed_occupancy,
-                    uid, eid, updated['data']['positions'], user
+                    uid,
+                    eid,
+                    updated['data']['positions'],
+                    user,
                 )
 
                 return {

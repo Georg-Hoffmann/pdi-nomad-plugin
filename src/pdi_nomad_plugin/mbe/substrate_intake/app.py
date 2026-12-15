@@ -5,9 +5,10 @@ from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from nomad.app.v1.routers import entries as _repair_entries
 from nomad.config import config
 from nomad_material_processing.general import (
     CrystallineSubstrate,
@@ -17,6 +18,8 @@ from nomad_material_processing.general import (
     SquareCuboid,
 )
 from pydantic import BaseModel, Field
+
+from .batch_repair import formula_component, prepare_batch
 
 app = FastAPI()
 
@@ -2557,11 +2560,8 @@ document.addEventListener('DOMContentLoaded', function () {
     injection = f'<script>window.NOMAD_API_BASE = {api_base!r};</script>'
     return html.replace('<script>', injection + '<script>', 1)
 
-# Add-only repair mode, using original substrate intake validation.
 
-from fastapi import Depends
-from nomad.app.v1.routers import entries as _repair_entries
-from .batch_repair import formula_component, prepare_batch
+# Add-only repair mode, using original substrate intake validation.
 
 
 class SubstrateRepairInput(SubstrateIntakePreview):
@@ -2585,10 +2585,19 @@ def build_repair_properties(data, fields):
     fields = set(fields)
 
     allowed = {
-        'material', 'supplier', 'charge', 'crystal_id',
-        'orientation', 'offcut', 'geometry', 'polishing',
-        'delivery_date', 'notes', 'bravais', 'electronic',
-        'dopants'
+        'material',
+        'supplier',
+        'charge',
+        'crystal_id',
+        'orientation',
+        'offcut',
+        'geometry',
+        'polishing',
+        'delivery_date',
+        'notes',
+        'bravais',
+        'electronic',
+        'dopants',
     }
 
     if fields - allowed:
@@ -2604,9 +2613,7 @@ def build_repair_properties(data, fields):
 
     if 'material' in fields:
         payload['components'] = [
-            formula_component(
-                validate_chemical_formula(data.material)
-            )
+            formula_component(validate_chemical_formula(data.material))
         ]
 
     if 'supplier' in fields:
@@ -2620,9 +2627,7 @@ def build_repair_properties(data, fields):
 
     if 'charge' in fields:
         charge = '_'.join(
-            safe_id_part(v)
-            for v in (data.charge, data.extended_charge)
-            if v.strip()
+            safe_id_part(v) for v in (data.charge, data.extended_charge) if v.strip()
         )
 
         if not charge:
@@ -2634,7 +2639,12 @@ def build_repair_properties(data, fields):
         if data.crystal_id.strip():
             value = data.crystal_id.strip()
 
-            if len(value) > 256 or any(ord(c) < 32 for c in value):
+            max_crystal_id_length = 256
+            min_printable_ascii = 32
+
+            if len(value) > max_crystal_id_length or any(
+                ord(c) < min_printable_ascii for c in value
+            ):
                 raise ValueError('Invalid crystal ID.')
 
             payload['crystal_id'] = value
@@ -2648,9 +2658,7 @@ def build_repair_properties(data, fields):
             f = validate_chemical_formula(data.material)
 
             payload['crystal_id'] = derived_crystal_id(
-                '8YSZ' if data.material_preset == '8ysz' else f,
-                hkl,
-                data.letter
+                '8YSZ' if data.material_preset == '8ysz' else f, hkl, data.letter
             )
 
     if 'orientation' in fields:
@@ -2659,9 +2667,9 @@ def build_repair_properties(data, fields):
         if not hkl:
             raise ValueError('Specify surface orientation.')
 
-        payload.setdefault('crystal_properties', {})[
-            'surface_orientation'
-        ] = {'hkl_reciprocal': hkl}
+        payload.setdefault('crystal_properties', {})['surface_orientation'] = {
+            'hkl_reciprocal': hkl
+        }
 
     if 'offcut' in fields:
         direction = parse_offcut_direction(data.offcut_direction)
@@ -2682,27 +2690,20 @@ def build_repair_properties(data, fields):
             reference['hkl_reciprocal'] = direction
 
         payload.setdefault('crystal_properties', {})['miscut'] = {
-            'cartesian_miscut': {
-                'reference_orientation': reference
-            }
+            'cartesian_miscut': {'reference_orientation': reference}
         }
 
     if 'geometry' in fields:
         if data.geometry_shape != 'rectangle' and data.radius_mm is None:
             raise ValueError('Specify wafer radius.')
 
-        if (
-            data.geometry_shape == 'circular_sector'
-            and data.sector_angle_deg is None
-        ):
+        if data.geometry_shape == 'circular_sector' and data.sector_angle_deg is None:
             raise ValueError('Specify sector angle.')
 
         payload['geometry'] = parse_geometry(data)
 
     if 'polishing' in fields:
-        if data.polishing not in (
-            'Single-side', 'Double-side', 'other', 'none'
-        ):
+        if data.polishing not in ('Single-side', 'Double-side', 'other', 'none'):
             raise ValueError('Specify polishing.')
 
         payload['polishing'] = data.polishing
@@ -2726,7 +2727,7 @@ def build_repair_properties(data, fields):
     for group, key in [
         ('bravais', 'crystal_properties'),
         ('electronic', 'electronic_properties'),
-        ('dopants', 'dopants')
+        ('dopants', 'dopants'),
     ]:
         if group not in fields:
             continue
@@ -2734,9 +2735,7 @@ def build_repair_properties(data, fields):
         value = data.subsections.get(key)
 
         if group == 'bravais':
-            value = {
-                'bravais_lattices': (value or {}).get('bravais_lattices')
-            }
+            value = {'bravais_lattices': (value or {}).get('bravais_lattices')}
 
             if not value['bravais_lattices']:
                 raise ValueError('Specify Bravais lattice.')
@@ -2751,9 +2750,7 @@ def build_repair_properties(data, fields):
 
         if data.material:
             validation_base['components'] = [
-                formula_component(
-                    validate_chemical_formula(data.material)
-                )
+                formula_component(validate_chemical_formula(data.material))
             ]
 
         merge_original_subsections(validation_base, additions)
@@ -2776,23 +2773,17 @@ def build_repair_properties(data, fields):
 def preview_existing_batch(
     body: BatchRepairRequest,
     user=Depends(
-        _repair_entries.get_current_user(
-            [_repair_entries.Scope.ENTRIES_WRITE]
-        )
+        _repair_entries.get_current_user([_repair_entries.Scope.ENTRIES_WRITE])
     ),
 ):
     try:
         if not body.fields and not body.link_parents and not body.clear_fields:
-            raise ValueError(
-                'Select missing properties or parent references.'
-            )
+            raise ValueError('Select missing properties or parent references.')
 
         if len(set(body.child_ids)) != len(body.child_ids):
             raise ValueError('Duplicate child entry IDs.')
 
-        patch = build_repair_properties(
-            body.properties, body.fields
-        )
+        patch = build_repair_properties(body.properties, body.fields)
 
         return prepare_batch(
             body.upload_id,
@@ -2804,10 +2795,8 @@ def preview_existing_batch(
             crystal_id_from=body.crystal_id_from,
             correction_fields=body.correction_fields,
             clear_fields=body.clear_fields,
-            correction_scope=body.correction_scope
+            correction_scope=body.correction_scope,
         )
 
     except ValueError as exc:
-        raise HTTPException(
-            status_code=409, detail=str(exc)
-        ) from exc
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
