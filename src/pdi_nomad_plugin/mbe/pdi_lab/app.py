@@ -5,6 +5,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from nomad.config import config
 from starlette.concurrency import run_in_threadpool
@@ -21,6 +22,15 @@ from pdi_nomad_plugin.mbe.holder_loadout_update import (
 )
 
 app = FastAPI()
+
+_h5web_dir = STATIC_DIR / 'h5web_lr'
+
+if _h5web_dir.is_dir():
+    app.mount(
+        '/static/h5web_lr',
+        StaticFiles(directory=_h5web_dir),
+        name='pdi-h5web-lr',
+    )
 app.include_router(create_holder_update_router())
 
 from pdi_nomad_plugin.mbe.pdi_lab.eln_persistence import (

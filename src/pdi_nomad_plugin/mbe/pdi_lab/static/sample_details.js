@@ -5293,6 +5293,154 @@
         await activate(first?first[0]:'vdp');
     }
 
+    function nativeLRSpec(e,measurement){
+        const intensity=measurement?.laser_reflectance_intensity;
+
+        if(!intensity?.value&&!intensity?.time)return null;
+
+        function parse(ref){
+            if(typeof ref!=='string'){
+                throw Error('Missing native HDF5 reference');
+            }
+
+            const m=ref.match(
+                /^\/uploads\/([-_A-Za-z0-9]+)\/raw\/(.+)#(\/.+)$/
+            );
+
+            if(!m){
+                throw Error('Unsupported native HDF5 reference');
+            }
+
+            const [,uploadId,file,path]=m;
+
+            if(
+                uploadId!==e.upload_id||
+                file.includes('\\')||
+                file.split('/').includes('..')||
+                path.split('/').includes('..')
+            ){
+                throw Error('Invalid HDF5 reference identity');
+            }
+
+            return {uploadId,file,path};
+        }
+
+        const value=parse(intensity.value);
+        const time=parse(intensity.time);
+
+        if(
+            value.uploadId!==time.uploadId||
+            value.file!==time.file||
+            !value.path.endsWith('/value')
+        ){
+            throw Error('Inconsistent LR HDF5 references');
+        }
+
+        const group=value.path.slice(0,-'/value'.length);
+
+        if(!group||time.path!==group+'/time'){
+            throw Error('Inconsistent LR time axis');
+        }
+
+        return {
+            uploadId:value.uploadId,
+            file:value.file,
+            path:group
+        };
+    }
+
+    function showNativeLR(base,e,inline,card,node){
+        const records=inline?
+            (e.data.steps||[]).flatMap(
+                step=>step.in_situ_characterization
+                    ?.laser_reflectance||[]
+            ):[e.data];
+
+        let count=0;
+        let failed=false;
+
+        for(const measurement of records){
+            try{
+                const spec=nativeLRSpec(e,measurement);
+
+                if(!spec)continue;
+
+                const api=new URL(base,root.location.href);
+
+                if(
+                    api.origin!==root.location.origin||
+                    !/\/api\/v1\/?$/.test(api.pathname)
+                ){
+                    throw Error('Invalid NOMAD API base');
+                }
+
+                const endpoint=api.pathname.replace(
+                    /\/api\/v1\/?$/,
+                    '/h5grove'
+                );
+
+                const url=new URL(
+                    'static/h5web_lr/index.html',
+                    root.document.baseURI
+                );
+
+                url.searchParams.set(
+                    'upload_id',spec.uploadId
+                );
+
+                url.searchParams.set('file',spec.file);
+                url.searchParams.set('path',spec.path);
+                url.searchParams.set('api',endpoint);
+
+                const labels=['Laser reflectometry'];
+
+                if(Number.isFinite(measurement.wavelength)){
+                    labels.push(
+                        Number(
+                            (measurement.wavelength*1e9).toPrecision(8)
+                        )+' nm'
+                    );
+                }
+
+                if(Number.isFinite(measurement.incidence_angle)){
+                    labels.push(
+                        measurement.incidence_angle+'°'
+                    );
+                }
+
+                card.append(node('p',labels.join(' · ')));
+
+                const frame=node('iframe');
+
+                frame.title=labels.join(' · ');
+                frame.src=url.href;
+                frame.loading='lazy';
+
+                frame.style.width='100%';
+                frame.style.height='520px';
+                frame.style.border='0';
+
+                card.append(frame);
+                count++;
+
+            }catch(error){
+                failed=true;
+
+                card.append(node(
+                    'p',
+                    'Laser reflectometry unavailable: '+
+                    error.message
+                ));
+            }
+        }
+
+        if(!count&&!failed){
+            card.append(node(
+                'p','No laser reflectometry data available.'
+            ));
+        }
+    }
+
     async function epicRawFigures(base,e,method){
         const path=e.data.data_file;
         if(!path||!rawImageUrl(base,e,path))return [];
@@ -5338,26 +5486,6 @@
             };
         }
 
-        if(method==='Reflectometry'){
-            const d=parse(await read('LR.txt'));
-            if(!d.x.length)throw Error('No valid LR data');
-            let label='Laser reflectometry';
-            try{
-                const meta=await read('LR_meta.txt');
-                const settings=[...new Set(meta.split(/\r?\n/)
-                    .filter(l=>/^\d{2}\/\d{2}\/\d{4}/.test(l))
-                    .map(l=>l.split(',').slice(1,3).join(',')))];
-                if(settings.length===1){
-                    const [w,a]=settings[0].split(',');
-                    if(w&&a)label+=' · '+w+' nm · '+a+'°';
-                }else if(settings.length>1){
-                    label+=' · changing laser settings';
-                }
-            }catch(_){}
-            return [figure(label,[{
-                ...d,type:'scattergl',mode:'lines',name:'LR'
-            }],'LR intensity (instrument units)')];
-        }
 
         const url=base.replace(/\/$/,'')+'/uploads/'+
             encodeURIComponent(e.upload_id)+'/rawdir/'+
@@ -6010,7 +6138,36 @@
                     const fields={m_def:'*',name:'*',lab_id:'*',datetime:'*',figures:'*',data_file:'*'};
                     if(method==='Hall')fields.results={name:'*'};
                     if(method==='AFM')fields.results={image:'*',crop_image:'*',roughness:'*',scale:'*',surface_features:'*'};
-                    const [e]=await datasetData(item.id+':'+(method==='AFM'?'afm':method==='Hall'?'hall':'figures'),()=>archives(base,[item.id],fields));
+                    if(method==='Reflectometry'){
+                        const lrFields={
+                            name:'*',
+                            wavelength:'*',
+                            incidence_angle:'*',
+                            laser_reflectance_intensity:{
+                                value:'*',
+                                time:'*'
+                            }
+                        };
+
+                        if(item.inline){
+                            fields.steps={
+                                in_situ_characterization:{
+                                    laser_reflectance:lrFields
+                                }
+                            };
+                        }else{
+                            Object.assign(fields,lrFields);
+                        }
+                    }
+
+                    const [e]=await datasetData(
+                        item.id+':'+(
+                            method==='Reflectometry'?'reflectometry':
+                            method==='AFM'?'afm':
+                            method==='Hall'?'hall':'figures'
+                        ),
+                        ()=>archives(base,[item.id],fields)
+                    );
                     if(!e)throw Error('Entry inaccessible');
                     card.append(node('h3',nameOf(e)),linkFor(e));
                     if(method==='AFM')for(const r of e.data.results||[]) {
@@ -6023,10 +6180,10 @@
                     if(method==='Shutters')figures=figures.filter(f=>/shutter/i.test(f.label||''));
                     if(method==='Pyrometry')figures=figures.filter(f=>/temperat/i.test(f.label||''));
                     if(method==='Reflectometry'&&item.inline)figures=figures.filter(f=>/reflect|laser/i.test(f.label||''));
-                    if(e.data.data_file&&(
-                        method==='Growth'&&!item.manual ||
-                        method==='Reflectometry'&&item.inline&&!figures.length
-                    )){
+                    if(
+                        e.data.data_file&&
+                        method==='Growth'&&!item.manual
+                    ){
                         try{
                             const extra=await datasetData(
                                 'epic-raw:'+e.entry_id+':'+method,
@@ -6039,8 +6196,18 @@
                             ));
                         }
                     }
-                    await showFigures(card,figures,method);
-                    if(!figures.length&&!(method==='AFM'&&(e.data.results||[]).some(r=>r.image||r.crop_image)))card.append(node('p','No ready-to-display figure in this archive. Open the original NOMAD entry for raw/HDF5 or plugin-specific data.'));
+                    const useH5Web=
+                        method==='Reflectometry'&&!figures.length;
+
+                    if(useH5Web){
+                        showNativeLR(
+                            base,e,item.inline,card,node
+                        );
+                    }else{
+                        await showFigures(card,figures,method);
+                    }
+
+                    if(!useH5Web&&!figures.length&&!(method==='AFM'&&(e.data.results||[]).some(r=>r.image||r.crop_image)))card.append(node('p','No ready-to-display figure in this archive. Open the original NOMAD entry for raw/HDF5 or plugin-specific data.'));
                     if(method==='Growth'){
                         try{
                             await addRheedGrowthTimeline(card,item,life,catalog,scoped(),base,
@@ -6069,5 +6236,5 @@
         renderMenu();open('Overview');
         panelData('discover:'+id,()=>discover(base,life,id)).then(data=>{if(!alive())return;catalog=data;loading=false;status.textContent=data.issues.length?data.issues.join(' · '):'Linked data discovered. Select one or more methods.';renderMenu();}).catch(e=>{if(alive()){loading=false;status.textContent=e.message;renderMenu();}});
     }
-    return {Hall,HallFiles,HallSummary,hallDisplayScale,hallScaleTraces,hallGraphQuantity,hallThicknessParameters,hallThicknessOptions,growthGroups,layerSummary,loadLayers,renderLayerTable,openDossierPanel,closeDossierPanel,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,history,createCatalog,xrdFigureRows,xrdLayout,rsmKind,compactMapLayout,compactMapTraces,rawImageUrl,afmPreviewFile,loadFltPreview,afmPlot,mount};
+    return {nativeLRSpec,Hall,HallFiles,HallSummary,hallDisplayScale,hallScaleTraces,hallGraphQuantity,hallThicknessParameters,hallThicknessOptions,growthGroups,layerSummary,loadLayers,renderLayerTable,openDossierPanel,closeDossierPanel,positionOf,reflectometryLink,lineage,relation,matchMeasurement,experimentLinks,uniqueLinks,methodOf,pages,discover,history,createCatalog,xrdFigureRows,xrdLayout,rsmKind,compactMapLayout,compactMapTraces,rawImageUrl,afmPreviewFile,loadFltPreview,afmPlot,mount};
 });

@@ -327,6 +327,16 @@ function clearDossier() {
     el('dossierHost').dataset.sample='';
     el('dossierHost').replaceChildren();
 }
+function preferredRunSample(run,samples,previous=''){
+    if(previous&&samples.some(s=>s.id===previous)){
+        return previous;
+    }
+
+    return samples.find(
+        s=>s.name===run+'_A'
+    )?.id||'';
+}
+
 async function renderSamples(selected='') {
     const run=el('runSelect').value, current=catalog, token=++runRequest;
     ++sampleRequest;clearDossier();
@@ -340,7 +350,19 @@ async function renderSamples(selected='') {
             run,group?.outputIds??null
         );
         if(current!==catalog||token!==runRequest)return;
-        options(el('sampleSelect'),'Select sample',samples.map(s=>({label:s.name,value:s.id})),selected);
+        const preferred=preferredRunSample(
+            run,samples,selected
+        );
+
+        options(
+            el('sampleSelect'),
+            'Select sample',
+            samples.map(s=>({
+                label:s.name,
+                value:s.id
+            })),
+            preferred
+        );
         el('sampleSelect').disabled=!samples.length;
         el('status').textContent=groups.length+' growth run(s) · '+samples.length+' sample(s) in '+run;
         openSelected();
@@ -454,7 +476,37 @@ function readFilters(){
         to:el('filterTo').value
     };
 }
+let refreshAfterLoad=false;
+
+function requestCatalogRefresh(){
+    if(el('refresh').disabled){
+        refreshAfterLoad=true;
+        return;
+    }
+
+    void load(true);
+}
+
+function finishQueuedCatalogRefresh(){
+    if(!refreshAfterLoad)return;
+
+    refreshAfterLoad=false;
+    requestCatalogRefresh();
+}
+
+function onSampleDatabaseMessage(event){
+    if(
+        event.origin!==window.location.origin||
+        event.source!==window.parent
+    )return;
+
+    if(event.data?.type==='pdi-lab:resume'){
+        requestCatalogRefresh();
+    }
+}
+
 async function load(resetCatalog=true) {
+    const refreshing=resetCatalog&&Boolean(catalog);
     const run=el('runSelect').value, sample=el('sampleSelect').value, token=++generation;
     ++runRequest;++sampleRequest;
     clearDossier();
@@ -468,7 +520,9 @@ async function load(resetCatalog=true) {
     el('runSelect').disabled=true;
     el('sampleSelect').disabled=true;
     options(el('sampleSelect'),'Select sample',[],'');
-    el('status').textContent='Loading growth runs…';
+    el('status').textContent=refreshing
+        ?'Refreshing NOMAD growth runs…'
+        :'Loading growth runs…';
     try {
         groups=await current.filterRuns(readFilters());
         if(token!==generation)return;
@@ -487,12 +541,15 @@ async function load(resetCatalog=true) {
             el('refresh').disabled=false;
             setFilterBusy(false);
             updateCompareButton();
+            finishQueuedCatalogRefresh();
         }
     }
 }
 el('runSelect').addEventListener('change',()=>renderSamples());
 el('sampleSelect').addEventListener('change',openSelected);
-el('refresh').addEventListener('click',()=>load(true));
+el('refresh').addEventListener(
+    'click',requestCatalogRefresh
+);
 el('applyFilters').addEventListener('click',()=>{
     const f=readFilters();
     if(f.from&&f.to&&f.from>f.to){
@@ -515,7 +572,18 @@ el('clearFilters').addEventListener('click',()=>{
 if(window.ResizeObserver) new ResizeObserver(()=>{
     document.documentElement.style.setProperty('--catalog-height',el('catalog').offsetHeight+'px');
 }).observe(el('catalog'));
+window.addEventListener(
+    'message',onSampleDatabaseMessage
+);
+
 load();
+
+if(window.parent!==window){
+    window.parent.postMessage(
+        {type:'pdi-lab:ready'},
+        window.location.origin
+    );
+}
 </script>
 </body>
 </html>
