@@ -383,6 +383,12 @@
             'Polishing is included when available. Reference entry unchanged.');
     }
 
+    window.pdiIntakeApplyRepairData = function(data) {
+        window.__pdiIntakeForceReference = true;
+        try { applyData(data); }
+        finally { window.__pdiIntakeForceReference = false; }
+    };
+
     window.pdiIntakeApplyReference = function () {
         const index = Number(el('samplePropReference').value);
         if (!el('samplePropReference').value || !Number.isInteger(index) || !references[index]) {

@@ -1207,6 +1207,10 @@ async def index():
         <script src="static/intake_upload_feedback.js?v=8"></script>
         <script src="static/intake_duplicate_guard.js?v=10"></script>
         <script>
+            const REPAIR_MODE = new URLSearchParams(
+                window.location.search
+            ).get('repair') === '1';
+
             function nomadApiBase() {
             if (window.NOMAD_API_BASE) { return window.NOMAD_API_BASE; }
             const pathname = window.location.pathname;
@@ -1257,8 +1261,8 @@ async def index():
                 const preview = document.getElementById('childPreview');
                 const batchPreview = document.getElementById('batchPreview');
 
-                const isSingle = /reference/i.test(document.getElementById('charge').value);
-                countInput.disabled = isSingle;
+                const isSingle = !REPAIR_MODE && /reference/i.test(document.getElementById('charge').value);
+                countInput.disabled = REPAIR_MODE || isSingle;
                 if (isSingle && countInput.value !== '1') countInput.value = '1';
                 let count = parseInt(countInput.value || '0', 10);
 
@@ -1298,6 +1302,7 @@ async def index():
                 const batchName = [supplierId, crystalId, charge]
                     .filter(Boolean).join('_');
 
+                if (REPAIR_MODE) return;
                 batchPreview.textContent = batchName;
                 batchPreview.title = batchName;
                 preview.innerHTML = '';
@@ -1330,7 +1335,7 @@ async def index():
                     .addEventListener('input', updatePreview);
             });
 
-            function buildPayload() {
+            function buildPayload(includeSubsections = true) {
                 return {
                     supplier: document.getElementById('supplier').value,
                     supplier_id: document.getElementById('supplier_id').value,
@@ -1370,7 +1375,7 @@ async def index():
                         10
                     ),
                     notes: document.getElementById('notes').value,
-                    subsections: window.pdiIntakeReadSubsections()
+                    subsections: includeSubsections ? window.pdiIntakeReadSubsections() : {}
                 };
             }
 
@@ -1438,6 +1443,7 @@ async def index():
             }
 
             async function previewArchive() {
+                if (REPAIR_MODE) return window.PdiBatchRepair?.preview();
                 const output = document.getElementById('archiveJson');
                 output.textContent = 'Loading...';
 
@@ -1571,6 +1577,7 @@ async def index():
             }
 
             async function saveToNomad() {
+                if (REPAIR_MODE) return window.PdiBatchRepair?.save();
                 return window.PdiWriteFeedback.run(
                     'substrate-checkin',
                     'Uploading and processing substrates in NOMAD',
@@ -1833,7 +1840,9 @@ async def index():
                     // original batch normalizer generates children asynchronously;
                     // read back every expected entry before reporting success.
                     batchSubmitted = true;
+                    const verifiedBatch =
                     await window.pdiIntakeUploadFeedback.waitForEntries({
+                        includeEntries: true,
                         uploadId: submittedUploadId,
                         apiBase: nomadApiBase(),
                         filenames: [batch.filename].concat(
@@ -1849,6 +1858,14 @@ async def index():
                         await verifyRawAttachment(base, attachment.filename);
                     }
                     await verifyRawAttachment(base, manifestFilename);
+
+                    await window.PdiBatchRepair.linkNewBatch({
+                        uploadId: submittedUploadId,
+                        entries: verifiedBatch.entries,
+                        batchFile: batch.filename,
+                        count: expectedChildren.length,
+                        statusElement: saveStatus
+                    });
 
                     resetForm();
                     window.pdiIntakeUploadFeedback.showSuccessAndOpenUpload({
@@ -1882,6 +1899,7 @@ async def index():
             }
 
             async function loadUploads() {
+                if (REPAIR_MODE) return;
                 const select = document.getElementById('targetUpload');
                 const status = document.getElementById('uploadStatus');
 
@@ -1953,6 +1971,7 @@ async def index():
             document
                 .getElementById('targetUpload')
                 .addEventListener('change', function() {
+                    if (REPAIR_MODE) return;
                     const hasUpload = Boolean(this.value);
                     document.getElementById('saveButton').disabled = !hasUpload;
                     const status = document.getElementById('saveStatus');
@@ -1965,6 +1984,7 @@ async def index():
             let intakeRefreshPromise = null;
 
             function refreshIntakeUploads() {
+                if (REPAIR_MODE) return Promise.resolve();
                 if (intakeRefreshPromise) {
                     return intakeRefreshPromise;
                 }
@@ -2492,6 +2512,7 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 </script>
 
+<script src="static/intake_batch_repair.js?v=1"></script>
 </body>
     </html>
     """
@@ -2505,3 +2526,258 @@ document.addEventListener('DOMContentLoaded', function () {
     api_base = config.services.api_base_path.rstrip('/') + '/api/v1'
     injection = f'<script>window.NOMAD_API_BASE = {api_base!r};</script>'
     return html.replace('<script>', injection + '<script>', 1)
+
+# Add-only repair mode, using original substrate intake validation.
+
+from fastapi import Depends
+from nomad.app.v1.routers import entries as _repair_entries
+from .batch_repair import formula_component, prepare_batch
+
+
+class SubstrateRepairInput(SubstrateIntakePreview):
+    delivery_date: date | None = None
+
+
+class BatchRepairRequest(BaseModel):
+    upload_id: str
+    batch_entry_id: str
+    child_ids: list[str]
+    fields: list[str] = Field(default_factory=list)
+    properties: SubstrateRepairInput | None = None
+    link_parents: bool = False
+    crystal_id_from: str | None = None
+    correction_fields: list[str] = Field(default_factory=list)
+    clear_fields: list[str] = Field(default_factory=list)
+    correction_scope: str = 'matching'
+
+
+def build_repair_properties(data, fields):
+    fields = set(fields)
+
+    allowed = {
+        'material', 'supplier', 'charge', 'crystal_id',
+        'orientation', 'offcut', 'geometry', 'polishing',
+        'delivery_date', 'notes', 'bravais', 'electronic',
+        'dopants'
+    }
+
+    if fields - allowed:
+        raise ValueError('Unknown repair property.')
+
+    if not fields:
+        return {}
+
+    if data is None:
+        raise ValueError('Missing repair property inputs.')
+
+    payload = {}
+
+    if 'material' in fields:
+        payload['components'] = [
+            formula_component(
+                validate_chemical_formula(data.material)
+            )
+        ]
+
+    if 'supplier' in fields:
+        for key in ('supplier', 'supplier_id'):
+            value = getattr(data, key).strip()
+            if value:
+                payload[key] = value
+
+        if not payload.keys() & {'supplier', 'supplier_id'}:
+            raise ValueError('Specify supplier information.')
+
+    if 'charge' in fields:
+        charge = '_'.join(
+            safe_id_part(v)
+            for v in (data.charge, data.extended_charge)
+            if v.strip()
+        )
+
+        if not charge:
+            raise ValueError('Specify charge ID.')
+
+        payload['charge_id'] = charge
+
+    if 'crystal_id' in fields:
+        if data.crystal_id.strip():
+            value = data.crystal_id.strip()
+
+            if len(value) > 256 or any(ord(c) < 32 for c in value):
+                raise ValueError('Invalid crystal ID.')
+
+            payload['crystal_id'] = value
+
+        else:
+            hkl = parse_orientation(data.orientation)
+
+            if not hkl:
+                raise ValueError('Specify orientation for the crystal ID.')
+
+            f = validate_chemical_formula(data.material)
+
+            payload['crystal_id'] = derived_crystal_id(
+                '8YSZ' if data.material_preset == '8ysz' else f,
+                hkl,
+                data.letter
+            )
+
+    if 'orientation' in fields:
+        hkl = parse_orientation(data.orientation)
+
+        if not hkl:
+            raise ValueError('Specify surface orientation.')
+
+        payload.setdefault('crystal_properties', {})[
+            'surface_orientation'
+        ] = {'hkl_reciprocal': hkl}
+
+    if 'offcut' in fields:
+        direction = parse_offcut_direction(data.offcut_direction)
+
+        if (
+            data.offcut_angle is None
+            or not math.isfinite(data.offcut_angle)
+            or data.offcut_angle < 0
+        ):
+            raise ValueError('Specify a valid offcut angle.')
+
+        if data.offcut_angle > 0 and not direction:
+            raise ValueError('Specify offcut reference direction.')
+
+        reference = {'angle': data.offcut_angle}
+
+        if direction:
+            reference['hkl_reciprocal'] = direction
+
+        payload.setdefault('crystal_properties', {})['miscut'] = {
+            'cartesian_miscut': {
+                'reference_orientation': reference
+            }
+        }
+
+    if 'geometry' in fields:
+        if data.geometry_shape != 'rectangle' and data.radius_mm is None:
+            raise ValueError('Specify wafer radius.')
+
+        if (
+            data.geometry_shape == 'circular_sector'
+            and data.sector_angle_deg is None
+        ):
+            raise ValueError('Specify sector angle.')
+
+        payload['geometry'] = parse_geometry(data)
+
+    if 'polishing' in fields:
+        if data.polishing not in (
+            'Single-side', 'Double-side', 'other', 'none'
+        ):
+            raise ValueError('Specify polishing.')
+
+        payload['polishing'] = data.polishing
+
+    if 'delivery_date' in fields:
+        if data.delivery_date is None:
+            raise ValueError('Specify delivery date.')
+
+        payload['delivery_date'] = datetime.combine(
+            data.delivery_date, time.min, tzinfo=timezone.utc
+        ).isoformat()
+
+    if 'notes' in fields:
+        if not data.notes.strip():
+            raise ValueError('Specify notes.')
+
+        payload['description'] = data.notes.strip()
+
+    additions = {}
+
+    for group, key in [
+        ('bravais', 'crystal_properties'),
+        ('electronic', 'electronic_properties'),
+        ('dopants', 'dopants')
+    ]:
+        if group not in fields:
+            continue
+
+        value = data.subsections.get(key)
+
+        if group == 'bravais':
+            value = {
+                'bravais_lattices': (value or {}).get('bravais_lattices')
+            }
+
+            if not value['bravais_lattices']:
+                raise ValueError('Specify Bravais lattice.')
+
+        if not value:
+            raise ValueError('Specify ' + group + ' properties.')
+
+        additions[key] = value
+
+    if additions:
+        validation_base = dict(payload)
+
+        if data.material:
+            validation_base['components'] = [
+                formula_component(
+                    validate_chemical_formula(data.material)
+                )
+            ]
+
+        merge_original_subsections(validation_base, additions)
+
+        for key in additions:
+            payload[key] = validation_base[key]
+
+    if data.material_preset == '8ysz' and fields & {'material', 'dopants'}:
+        if not {'material', 'dopants'} <= fields:
+            raise ValueError(
+                '8YSZ repair requires material and dopants selected together.'
+            )
+
+        apply_ysz_host_composition(payload, 'ZrO2', '8ysz')
+
+    return payload
+
+
+@app.post('/api/batch-repair/preview')
+def preview_existing_batch(
+    body: BatchRepairRequest,
+    user=Depends(
+        _repair_entries.get_current_user(
+            [_repair_entries.Scope.ENTRIES_WRITE]
+        )
+    ),
+):
+    try:
+        if not body.fields and not body.link_parents and not body.clear_fields:
+            raise ValueError(
+                'Select missing properties or parent references.'
+            )
+
+        if len(set(body.child_ids)) != len(body.child_ids):
+            raise ValueError('Duplicate child entry IDs.')
+
+        patch = build_repair_properties(
+            body.properties, body.fields
+        )
+
+        return prepare_batch(
+            body.upload_id,
+            body.batch_entry_id,
+            body.child_ids,
+            patch,
+            body.link_parents,
+            user,
+            crystal_id_from=body.crystal_id_from,
+            correction_fields=body.correction_fields,
+            clear_fields=body.clear_fields,
+            correction_scope=body.correction_scope
+        )
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=409, detail=str(exc)
+        ) from exc
