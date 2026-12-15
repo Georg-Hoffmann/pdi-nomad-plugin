@@ -1182,6 +1182,16 @@ async def index():
                         "
                     >No archive preview yet.</pre>
 
+
+<div id="checkinLinkParentsWrap" style="margin:10px 0;">
+    <label style="display:flex;align-items:center;gap:8px;">
+        <input type="checkbox"
+               id="checkinLinkParents"
+               style="width:auto;">
+        Add parent batch reference to children
+    </label>
+</div>
+
                     <button
                         id="saveButton"
                         class="primary"
@@ -1392,6 +1402,12 @@ async def index():
             }
 
             function resetForm() {
+                const linkParents=document.getElementById(
+                    'checkinLinkParents'
+                );
+
+                if(linkParents)linkParents.checked=false;
+
                 document.getElementById('supplier').value = '';
                 document.getElementById('supplier_id').value = '';
                 document.getElementById('material').value = '';
@@ -1577,7 +1593,15 @@ async def index():
             }
 
             async function saveToNomad() {
-                if (REPAIR_MODE) return window.PdiBatchRepair?.save();
+                if (REPAIR_MODE) {
+                    if (!window.PdiBatchRepair?.save) {
+                        document.getElementById('saveStatus').textContent =
+                            'Batch correction controls failed to load. Reload the page.';
+                        return;
+                    }
+
+                    return window.PdiBatchRepair.save();
+                }
                 return window.PdiWriteFeedback.run(
                     'substrate-checkin',
                     'Uploading and processing substrates in NOMAD',
@@ -1587,6 +1611,10 @@ async def index():
             }
 
             async function saveToNomadImpl() {
+                const linkParentsRequested = Boolean(
+                    document.getElementById('checkinLinkParents').checked
+                );
+
                 const uploadId = document.getElementById('targetUpload').value;
                 const saveButton = document.getElementById('saveButton');
                 const saveStatus = document.getElementById('saveStatus');
@@ -1859,13 +1887,15 @@ async def index():
                     }
                     await verifyRawAttachment(base, manifestFilename);
 
-                    await window.PdiBatchRepair.linkNewBatch({
-                        uploadId: submittedUploadId,
-                        entries: verifiedBatch.entries,
-                        batchFile: batch.filename,
-                        count: expectedChildren.length,
-                        statusElement: saveStatus
-                    });
+                    if (linkParentsRequested) {
+                        await window.PdiBatchRepair.linkNewBatch({
+                            uploadId: submittedUploadId,
+                            entries: verifiedBatch.entries,
+                            batchFile: batch.filename,
+                            count: expectedChildren.length,
+                            statusElement: saveStatus
+                        });
+                    }
 
                     resetForm();
                     window.pdiIntakeUploadFeedback.showSuccessAndOpenUpload({
@@ -2512,7 +2542,7 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 </script>
 
-<script src="static/intake_batch_repair.js?v=1"></script>
+<script src="static/intake_batch_repair.js?v=repair-save-feedback-6"></script>
 </body>
     </html>
     """

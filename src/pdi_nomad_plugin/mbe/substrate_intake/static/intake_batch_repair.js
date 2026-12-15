@@ -615,12 +615,17 @@
         });
     }
 
-    async function applyPlan(plan,status){
+    async function applyPlan(plan,status,onProgress=()=>{}){
         const entries=plan.entries.filter(e=>e.content!==null);
         const done=[];
 
         for(const row of entries){
             try{
+                onProgress(
+                    done.length,
+                    entries.length,
+                    'Saving '+(done.length+1)+' / '+entries.length+'…'
+                );
                 status.textContent=
                     'Saving '+(done.length+1)+' / '+entries.length+
                     ': '+row.lab_id;
@@ -654,6 +659,16 @@
                     {method:'PUT',body:form}
                 );
 
+                status.textContent=
+                    'Verifying '+(done.length+1)+' / '+entries.length+
+                    ': '+row.lab_id;
+
+                onProgress(
+                    done.length,
+                    entries.length,
+                    'Verifying '+(done.length+1)+' / '+entries.length+'…'
+                );
+
                 let ok=false;
 
                 for(let attempt=0;attempt<25;attempt++){
@@ -677,6 +692,12 @@
                 }
 
                 done.push(row.lab_id);
+
+                onProgress(
+                    done.length,
+                    entries.length,
+                    done.length+' / '+entries.length+' verified'
+                );
 
             }catch(error){
                 throw Error(
@@ -769,16 +790,115 @@
         }
     }
 
+    let repairPreviewing=false;
+
+    function repairReady(){
+        return Boolean(
+            selected?.complete &&
+            loadedBatch===selected.batchId &&
+            originalForm
+        );
+    }
+
+    function syncRepairButtons(){
+        const unavailable=
+            !repairReady()||busy||loading||repairPreviewing;
+
+        el('saveButton').disabled=unavailable;
+
+        const previewButton=root.document.querySelector(
+            'button[onclick="previewArchive()"]'
+        );
+
+        if(previewButton){
+            previewButton.disabled=unavailable;
+        }
+    }
+
+    function resetRepairProgress(){
+        const progress=el('repairWriteProgress');
+
+        if(progress){
+            progress.style.display='none';
+            progress.removeAttribute('value');
+        }
+    }
+
+    function setRepairProgress(done,total,message){
+        const button=el('saveButton');
+        button.textContent=message;
+
+        const progress=el('repairWriteProgress');
+
+        if(progress){
+            progress.style.display='block';
+
+            if(Number.isFinite(total)&&total>0){
+                progress.max=total;
+                progress.value=done;
+            }else{
+                progress.removeAttribute('value');
+            }
+        }
+    }
+
+    async function showOriginalUpload(report){
+        const field=el('repairOriginalUpload');
+        if(!field)return;
+
+        const uid=report?.batch?.upload_id;
+
+        field.value=uid||'Select a batch first';
+        field.title=uid||'';
+
+        if(!uid)return;
+
+        try{
+            const response=await json(
+                apiBase()+'/uploads/'+encodeURIComponent(uid)
+            );
+
+            if(selected!==report)return;
+
+            const upload=response.data||response;
+            const name=upload.upload_name;
+
+            field.value=name
+                ?name+' ('+uid+')'
+                :uid;
+
+        }catch(error){
+            // The original upload identity is still shown.
+            // Write permissions are checked during plan creation.
+            if(selected===report){
+                field.value=uid;
+            }
+        }
+    }
+
     function invalidate(){
         plan=null;
         ++version;
-        el('saveButton').disabled=true;
+
+        syncRepairButtons();
+
+        if(repairReady()&&!busy&&!loading){
+            el('saveStatus').textContent=
+                'Unsaved changes. Click Save changes to validate and save.';
+        }
     }
 
     async function selectBatch(){
-        invalidate();
+        // Parent reference repair requires explicit consent
+        // for every selected batch.
+        el('repairLinkParents').checked=false;
+
         loadedBatch=null;
         originalForm=null;
+        invalidate();
+
+        resetRepairProgress();
+        el('saveButton').textContent='Save changes to batch & all children';
         clearProtectedIdentity();
         editedGroups.clear();
         crystalAuto = false;
@@ -789,6 +909,8 @@
         selected=reports.find(
             r=>r.batchId===el('repairBatchSelect').value
         )||null;
+
+        void showOriginalUpload(selected);
 
         el('childPreview').replaceChildren();
         el('archiveJson').textContent='No repair preview yet.';
@@ -945,7 +1067,7 @@
             invalidate();
 
             el('saveStatus').textContent=
-                'Existing values loaded. Complete missing fields and preview changes.';
+                'Existing values loaded. Edit the fields and click Save changes.';
 
         }catch(e){
             if(token===version)el('saveStatus').textContent=e.message;
@@ -954,6 +1076,8 @@
 
             el('repairBatchSelect').disabled=false;
             el('repairAllBatches').disabled=false;
+
+            syncRepairButtons();
         }
     }
 
@@ -972,7 +1096,7 @@
             properties,
             originalForm,
             fields,
-            el('repairCorrectionScope').value
+            'all'
         );
 
         const link_parents = el('repairLinkParents').checked;
@@ -1068,19 +1192,28 @@
             total+' explicit metadata changes. '+
             'Original archive identities retained.';
 
-        el('saveButton').disabled = !p.writes;
+        syncRepairButtons();
     }
 
 
     async function preview(){
-        if(busy||loading)return;
+        if(busy||loading||repairPreviewing)return;
+
+        const status=el('saveStatus');
+
+        if(!repairReady()){
+            status.textContent='Select and fully load a batch first.';
+            return;
+        }
 
         invalidate();
 
         const token=version;
 
-        el('saveStatus').textContent=
-            'Preparing read-only repair preview…';
+        repairPreviewing=true;
+        syncRepairButtons();
+
+        status.textContent='Preparing read-only repair preview…';
 
         try{
             const p=await makePlan(bodyFor(selected));
@@ -1092,49 +1225,151 @@
 
         }catch(e){
             if(token===version){
-                el('saveStatus').textContent=
-                    'Preview failed: '+e.message;
+                status.textContent='Preview failed: '+e.message;
             }
+        }finally{
+            repairPreviewing=false;
+            syncRepairButtons();
         }
     }
 
-    async function save(){
-        if(busy||!plan)return;
+    function confirmRepairChanges(message){
+        return new Promise(resolve=>{
+            const doc=root.document;
+            const box=doc.createElement('div');
 
-        const current=plan;
+            box.id='repairInlineConfirm';
+            box.style.cssText=
+                'margin:10px 0;padding:12px;border:1px solid #1976d2;'+
+                'border-radius:5px;background:#eef5fd;';
+
+            const heading=doc.createElement('strong');
+            heading.textContent='Confirm metadata correction';
+
+            const text=doc.createElement('p');
+            text.textContent=message;
+            text.style.margin='8px 0';
+
+            const buttons=doc.createElement('div');
+
+            buttons.style.cssText=
+                'display:flex;gap:8px;flex-wrap:wrap;';
+
+            const yes=doc.createElement('button');
+            yes.type='button';
+            yes.className='primary';
+            yes.textContent='Confirm and update';
+
+            const no=doc.createElement('button');
+            no.type='button';
+            no.className='secondary';
+            no.textContent='Cancel';
+
+            function finish(accepted){
+                yes.disabled=true;
+                no.disabled=true;
+                box.remove();
+                resolve(accepted);
+            }
+
+            yes.onclick=()=>finish(true);
+            no.onclick=()=>finish(false);
+
+            buttons.append(yes,no);
+
+            box.append(heading,text,buttons);
+
+            el('saveStatus').insertAdjacentElement(
+                'afterend',box
+            );
+
+            box.scrollIntoView({
+                behavior:'smooth',
+                block:'nearest'
+            });
+        });
+    }
+
+    async function save(){
+        if(busy)return;
+
+        const button=el('saveButton');
+        const status=el('saveStatus');
+
+        if(loading||repairPreviewing||!repairReady()){
+            status.textContent=
+                'Please wait until the selected batch is fully loaded.';
+            return;
+        }
 
         busy=true;
-        el('saveButton').disabled=true;
+        syncRepairButtons();
+
+        button.setAttribute('aria-busy','true');
+
+        setRepairProgress(0,null,'Preparing changes…');
+
+        status.textContent=
+            'Checking requested changes. Please wait…';
 
         const controls=[...root.document.querySelectorAll(
             'input,select,textarea'
         )];
 
         const disabled=controls.map(c=>c.disabled);
-
         controls.forEach(c=>c.disabled=true);
 
-        const status=el('saveStatus');
+        let writeAttempted=false;
+        let finalLabel='Save changes to batch & all children';
 
         try{
             const body=bodyFor(selected);
 
-            const correctionCount = current.entries.reduce(
-                (n,e)=>n+(e.metadata_corrections||[]).length,0
-            );
+            // Automatically create a verified plan if the user
+            // has not manually clicked Preview changes.
+            let current=plan;
 
-            if(!root.confirm(
-                'Update '+current.writes+' existing entries? '+
-                correctionCount+' explicit metadata corrections. '+
-                'Review the complete preview before continuing. '+
-                'Existing entry identities will be retained.'
-            )){
-                el('saveButton').disabled=false;
+            if(!current){
+                current=await makePlan(body);
+                plan=current;
+                displayPlan(current);
+            }
+
+            if(!current.writes){
+                status.textContent=
+                    'No changes required. Nothing was written to NOMAD.';
                 return;
             }
 
+            const correctionCount=current.entries.reduce(
+                (n,e)=>n+(e.metadata_corrections||[]).length,0
+            );
+
+            button.textContent='Confirm changes…';
+
             status.textContent=
-                'Rechecking batch membership and current entry hashes…';
+                'Prepared '+current.writes+
+                ' updates. Review and confirm the changes.';
+
+            // Allow pending preview/status changes to be rendered.
+            await sleep(0);
+
+            if(!await confirmRepairChanges(
+                'Update '+current.writes+' existing entries? '+
+                correctionCount+' explicit metadata corrections. '+
+                'Edited properties will be applied to the batch and all directly referenced children. '+
+                'Different existing values of edited properties will also be corrected. '+
+                'Existing archive identities and references are protected.'
+            )){
+                status.textContent=
+                    'Cancelled. No changes were written to NOMAD.';
+                return;
+            }
+
+            setRepairProgress(0,null,'Rechecking batch…');
+
+            status.textContent=
+                'Rechecking batch membership and current entry hashes. Please wait…';
 
             const freshAudit=await audit();
 
@@ -1146,31 +1381,67 @@
                 !r?.complete||
                 !same(r.rows.map(x=>x.childId),body.child_ids)
             ){
-                throw Error('Batch membership changed. Reload the page.');
+                throw Error(
+                    'Batch membership changed. Reload the page.'
+                );
             }
 
             const fresh=await makePlan(body);
 
             if(fresh.fingerprint!==current.fingerprint){
                 throw Error(
-                    'Entries or input changed. Make a new preview.'
+                    'Entries or input changed. Review the new preview before saving.'
                 );
             }
 
-            const n=await applyPlan(fresh,status);
+            writeAttempted=true;
+
+            const n=await applyPlan(
+                fresh,
+                status,
+                setRepairProgress
+            );
+
+            setRepairProgress(n,n,'Saved');
 
             status.textContent=
-                'Success: '+n+
+                'Success: '+n+' / '+fresh.writes+
                 ' existing entries updated and verified. Refresh Inventory.';
 
+            finalLabel='Saved';
             plan=null;
+
+            // Prevent repeat submission using the old form snapshot.
+            loadedBatch=null;
 
         }catch(e){
             status.textContent='Repair stopped: '+e.message;
             plan=null;
+
+            if(writeAttempted){
+                // Some archives may already have been written.
+                // Require a fresh read before another save attempt.
+                loadedBatch=null;
+                finalLabel='Reload batch to continue';
+
+                status.textContent+=
+                    ' Inspect NOMAD and reload the batch before retrying.';
+            }
         }finally{
             busy=false;
-            controls.forEach((c,i)=>c.disabled=disabled[i]);
+
+            controls.forEach(
+                (c,i)=>c.disabled=disabled[i]
+            );
+
+            button.removeAttribute('aria-busy');
+            button.textContent=finalLabel;
+
+            if(!writeAttempted){
+                resetRepairProgress();
+            }
+
+            syncRepairButtons();
         }
     }
 
@@ -1268,6 +1539,12 @@
                 'Add missing information to an existing batch and its verified children.';
         }
 
+        const checkinParents=el('checkinLinkParentsWrap');
+
+        if(checkinParents){
+            checkinParents.style.display='none';
+        }
+
         const target=el('targetUpload');
 
         target.hidden=true;
@@ -1292,39 +1569,18 @@
             '<label for="repairBatchSelect">Existing substrate batch</label>'+
             '<select id="repairBatchSelect" disabled></select>'+
             '<label><input id="repairAllBatches" type="checkbox"> Show all batches</label>'+
+            '<label for="repairOriginalUpload">Original upload (read-only)</label>'+
+            '<input id="repairOriginalUpload" type="text" disabled value="Select a batch first">'+
             '<p id="repairSourceInfo" class="small" role="status"></p>'+
             '<label style="display:block">'+
-            '<input type="checkbox" id="repairLinkParents" checked> '+
-            'Add missing parent batch references</label>'+
+            '<input type="checkbox" id="repairLinkParents"> '+
+            'Add parent batch reference to children</label>'+
             '<p class="small">Complete the properties on the left. '+
             'Edited properties can be corrected. Clearing an existing field removes it after confirmation. Original archive identities are protected.</p>';
 
         target.parentElement.insertBefore(panel,target);
 
-        const scopeLabel = root.document.createElement('label');
-        scopeLabel.textContent = 'Correction scope';
-        scopeLabel.htmlFor = 'repairCorrectionScope';
 
-        const scope = root.document.createElement('select');
-
-        scope.id = 'repairCorrectionScope';
-
-        scope.add(new Option(
-            'Correct edited properties; preserve different child values',
-            'matching'
-        ));
-
-        scope.add(new Option(
-            'Apply edited corrections to all children',
-            'all'
-        ));
-
-        scope.add(new Option(
-            'Synchronize all completed properties',
-            'sync'
-        ));
-
-        panel.append(scopeLabel,scope);
 
         const locked = root.document.createElement('fieldset');
 
@@ -1434,8 +1690,48 @@
             input.style.width='auto';
         }
 
-        el('saveButton').textContent='Save to batch & all children';
+        el('saveButton').textContent='Save changes to batch & all children';
         el('saveButton').disabled=true;
+
+        el('saveButton').onclick=function(event){
+            event.preventDefault();
+
+            if(busy)return;
+
+            el('saveStatus').textContent=
+                'Save requested. Checking batch properties…';
+
+            save().catch(error=>{
+                busy=false;
+
+                const button=el('saveButton');
+
+                button.removeAttribute('aria-busy');
+
+                button.textContent=
+                    'Save changes to batch & all children';
+
+                el('saveStatus').textContent=
+                    'Save failed: '+error.message;
+
+                syncRepairButtons();
+            });
+        };
+
+
+        const progress=root.document.createElement('progress');
+
+        progress.id='repairWriteProgress';
+        progress.setAttribute('aria-label','Batch correction progress');
+        progress.style.width='100%';
+        progress.style.height='10px';
+        progress.style.display='none';
+        progress.style.margin='8px 0';
+
+        const status=el('saveStatus');
+        status.setAttribute('role','status');
+        status.setAttribute('aria-live','polite');
+        status.insertAdjacentElement('beforebegin',progress);
         el('count').disabled=true;
 
         const previewButton=root.document.querySelector(
