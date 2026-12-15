@@ -45,14 +45,27 @@ async function loadTreatmentHistoryEntries() {
         {type:'etching', label:'Etching', processSchema:'nomad_material_processing.general.Etching', recipeSchema:'nomad_material_processing.general.EtchingRecipe'},
         {type:'backside_coating', label:'Backside Coating', processSchema:'pdi_nomad_plugin.general.schema.BackSideCoatingPDI', recipeSchema:'pdi_nomad_plugin.general.schema.BackSideCoatingRecipePDI'}
     ];
-    const treatments = [];
-    for (const definition of definitions) {
-        const recipes = await PdiSampleLifecycle.query(nomadApiBase(), definition.recipeSchema, PdiSampleLifecycle.fields(['name','lab_id']), false);
+    const groups = await Promise.all(
+        definitions.map(async function(definition) {
+        const treatments = [];
+        const [recipes, entries] = await Promise.all([
+            PdiSampleLifecycle.query(
+                nomadApiBase(),
+                definition.recipeSchema,
+                PdiSampleLifecycle.fields(['name','lab_id']),
+                false
+            ),
+            PdiSampleLifecycle.query(
+                nomadApiBase(),
+                definition.processSchema,
+                PdiSampleLifecycle.treatmentFields,
+                false
+            )
+        ]);
         const recipeNames = new Map(recipes.map(function(recipe) {
             const d = recipe.data || {};
             return [recipe.entry_id, d.name || d.lab_id || recipe.entry_name || recipe.entry_id];
         }));
-        const entries = await PdiSampleLifecycle.query(nomadApiBase(), definition.processSchema, PdiSampleLifecycle.treatmentFields, false);
         for (const entry of entries) {
             const data = entry.data || {};
             const recipeRef = referenceValue(data.recipe);
@@ -64,8 +77,9 @@ async function loadTreatmentHistoryEntries() {
                 recipeName:recipeNames.get(recipeId) || '', data:data
             });
         }
-    }
-    return treatments;
+        return treatments;
+    }));
+    return groups.flat();
 }
 
 function treatmentReferencesSubstrate(treatment, substrateEntryId) {
@@ -2500,7 +2514,10 @@ async function queryEntriesBySchema(schema, pageSize, include, options) {
                 body: JSON.stringify({
                     owner: 'visible',
                     query: {
-                        'section_defs.definition_qualified_name': schema
+                        'section_defs.definition_qualified_name': schema,
+                        ...(options?.entryIds ? {
+                            entry_id: {any: options.entryIds}
+                        } : {})
                     },
                     pagination: pagination,
                     required: required
@@ -2742,8 +2759,55 @@ function canonicalPhysicalHolders(
 }
 
 
-async function loadHolderCatalogV2() {
-    const [holdersRaw, filledRaw] =
+async function loadHolderCatalogDetails(schema, entries) {
+    const ids = [...new Set(entries.map(
+        entry => entry.entry_id
+    ))];
+
+    const byId = new Map();
+
+    for (let i = 0; i < ids.length; i += 100) {
+        const batch = ids.slice(i, i + 100);
+        const rows = await queryEntriesBySchema(
+            schema,
+            100,
+            [
+                'entry_id',
+                'upload_id',
+                'entry_name',
+                'data',
+                'mainfile',
+                'published'
+            ],
+            {entryIds: batch}
+        );
+
+        for (const row of rows) {
+            if (!batch.includes(row.entry_id) ||
+                byId.has(row.entry_id)) {
+                throw new Error(
+                    'Unexpected holder archive identity'
+                );
+            }
+            byId.set(row.entry_id, row);
+        }
+    }
+
+    return ids.map(id => {
+        const entry = byId.get(id);
+        if (!entry || !entry.data) {
+            throw new Error(
+                'Holder archive unavailable: ' + id
+            );
+        }
+        return entry;
+    });
+}
+
+async function loadHolderCatalogV2(onProgress = () => {}) {
+    onProgress('Loading holder and loadout index from NOMAD...');
+
+    const [holdersRaw, filledRaw, experiments] =
         await Promise.all([
             queryEntriesBySchema(
                 'pdi_nomad_plugin.mbe.instrument.SubstrateHolderPDI',
@@ -2752,7 +2816,8 @@ async function loadHolderCatalogV2() {
                     'entry_id',
                     'upload_id',
                     'entry_name',
-                    'data',
+                    'data.m_def',
+                    'data.substrate_holder',
                     'mainfile',
                     'published'
                 ]
@@ -2764,15 +2829,19 @@ async function loadHolderCatalogV2() {
                     'entry_id',
                     'upload_id',
                     'entry_name',
-                    'data',
+                    'data.m_def',
+                    'data.substrate_holder',
+                    'data.datetime',
+                    'data.lab_id',
+                    'data.name',
+                    'data.tags',
                     'mainfile',
                     'published'
                 ]
-            )
+            ),
+            queryExperimentHolderReferences()
         ]);
-
-    const experiments = await queryExperimentHolderReferences();
-    const physicalCandidates =
+    const physicalHeaders =
         holdersRaw.filter(
             function(entry) {
                 const data =
@@ -2857,6 +2926,72 @@ async function loadHolderCatalogV2() {
     /*
      * One physical holder per logical lab_id.
      */
+    const physicalIds = new Set(
+        physicalHeaders.map(entry => entry.entry_id)
+    );
+
+    const currentHeaders = Array.from(
+        currentByPhysical.entries()
+    ).filter(
+        ([id]) => physicalIds.has(id)
+    ).map(
+        ([id, entry]) => entry
+    );
+
+    onProgress(
+        physicalHeaders.length + ' physical holder entries, ' +
+        filled.length + ' recorded loadouts. Loading ' +
+        currentHeaders.length + ' current loadout archives...'
+    );
+
+    const [physicalCandidates, currentDetails] =
+        await Promise.all([
+            loadHolderCatalogDetails(
+                'pdi_nomad_plugin.mbe.instrument.SubstrateHolderPDI',
+                physicalHeaders
+            ),
+            loadHolderCatalogDetails(
+                'pdi_nomad_plugin.mbe.instrument.FilledSubstrateHolderPDI',
+                currentHeaders
+            )
+        ]);
+
+    const detailsById = new Map(
+        currentDetails.map(entry =>
+            [entry.entry_id, entry]
+        )
+    );
+
+    for (const physical of physicalCandidates) {
+        if (physical.data.m_def ===
+            'pdi_nomad_plugin.mbe.instrument.FilledSubstrateHolderPDI' ||
+            physical.data.substrate_holder) {
+            throw new Error(
+                'Physical holder identity changed during loading'
+            );
+        }
+    }
+
+    for (const [physicalId, header] of currentByPhysical) {
+        if (!physicalIds.has(physicalId)) continue;
+
+        const detail = detailsById.get(header.entry_id);
+
+        if (!detail ||
+            detail.upload_id !== header.upload_id ||
+            entryIdFromReference(
+                filledPhysicalReference(detail.data)
+            ) !== physicalId ||
+            filledHolderTimestamp(detail) !==
+                filledHolderTimestamp(header)) {
+            throw new Error(
+                'Holder loadout changed during loading. Refresh NOMAD.'
+            );
+        }
+
+        currentByPhysical.set(physicalId, detail);
+    }
+
     const holders =
         canonicalPhysicalHolders(
             physicalCandidates,
@@ -2905,7 +3040,9 @@ async function loadHolderCatalogV2() {
         // Retained for read-only catalog compatibility.
         empty: holders,
 
-        filled: filled,
+        filled: filled.map(entry =>
+            detailsById.get(entry.entry_id) || entry
+        ),
         experiments: experiments,
         current: current,
         currentByPhysical:
@@ -2970,10 +3107,12 @@ async function initialiseHolderSelect() {
     }
 
     try {
-        const catalog =
-            await loadHolderCatalogV2();
-
-        await loadInsertCatalogV2();
+        const [catalog] = await Promise.all([
+            loadHolderCatalogV2(function(message) {
+                if (status) status.textContent = message;
+            }),
+            loadInsertCatalogV2()
+        ]);
 
         select.innerHTML =
             '<option value="">Select holder...</option>';

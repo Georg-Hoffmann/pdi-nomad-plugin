@@ -1667,15 +1667,23 @@ function bindingPanel(){
  async function refreshCatalog(){
   if(loading||busy||applying)return;
   loading=true;list.disabled=true;
+
+  const started=Date.now();
+  status.textContent='Loading holders from NOMAD...';
+
   const previous=idOf(activeHolder||preview);
   try{
-   catalog=await window.ELNNomad.listHolders();
+   catalog=await window.ELNNomad.listHolders(message=>{
+    status.textContent=message;
+   });
    fillOptions(previous);
    if(previous&&!catalog.some(h=>h.entry_id===previous)){
     status.textContent='Selected holder is no longer unassigned. Current ELN data retained.';
     return;
    }
-   status.textContent=catalog.length+' unassigned filled holder(s).';
+   status.textContent=
+    catalog.length+' unassigned filled holder(s) · '+
+    ((Date.now()-started)/1000).toFixed(1)+' s';
 
   }catch(e){catalog=[];fillOptions(null);status.textContent='Holder check failed: '+e.message;return;}
   finally{

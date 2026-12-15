@@ -885,8 +885,14 @@
         async function readBatches(read,ids){
             const result=[];
             ids=uniqueIds(ids);
-            for(let i=0;i<ids.length;i+=100)
-                result.push(...await read(ids.slice(i,i+100)));
+            for(let i=0;i<ids.length;i+=300) {
+                const batches=[];
+                for(let j=i;j<Math.min(i+300,ids.length);j+=100)
+                    batches.push(read(ids.slice(j,j+100)));
+
+                const rows=await Promise.all(batches);
+                result.push(...rows.flat());
+            }
             return result;
         }
 
@@ -940,23 +946,59 @@
             groups.flatMap(g=>g.experimentIds)
         );
 
-        const filterOptions=()=>memo(cache,'filter-options',async()=>{
-            const experiments=await filterExperiments(await runs());
-            const materials=await stackMaterials(experiments);
-            const growers=new Map();
+        const filterGrowerOptions=()=>memo(
+            cache,'filter-growers',async()=>{
+                const experiments=await filterExperiments(
+                    await runs()
+                );
 
-            for(const e of experiments)
-                for(const name of growerNames(e.data))
-                    growers.set(name.toLowerCase(),name);
+                const growers=new Map();
 
-            const sort=(a,b)=>a.localeCompare(b);
-            return {
-                materials:uniqueIds(
-                    [...materials.values()].flatMap(v=>[...v])
-                ).sort(sort),
-                growers:[...growers.values()].sort(sort)
-            };
-        });
+                for(const e of experiments)
+                    for(const name of growerNames(e.data))
+                        growers.set(name.toLowerCase(),name);
+
+                return {
+                    growers:[...growers.values()].sort(
+                        (a,b)=>a.localeCompare(b)
+                    )
+                };
+            }
+        );
+
+        const filterMaterialOptions=()=>memo(
+            cache,'filter-materials',async()=>{
+                const experiments=await filterExperiments(
+                    await runs()
+                );
+
+                const materials=await stackMaterials(experiments);
+
+                return {
+                    materials:uniqueIds(
+                        [...materials.values()].flatMap(
+                            v=>[...v]
+                        )
+                    ).sort((a,b)=>a.localeCompare(b))
+                };
+            }
+        );
+
+        const filterOptions=async(kind)=>{
+            if(kind==='grower')
+                return filterGrowerOptions();
+
+            if(kind==='material')
+                return filterMaterialOptions();
+
+            // Preserve the original combined interface.
+            const [materials,growers]=await Promise.all([
+                filterMaterialOptions(),
+                filterGrowerOptions()
+            ]);
+
+            return {...materials,...growers};
+        };
 
         async function filterRuns(filters={}){
             const groups=await runs();

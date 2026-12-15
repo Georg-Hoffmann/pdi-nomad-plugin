@@ -221,28 +221,138 @@ function client(base,fetcher){
   throw Error('Growth Run search incomplete.');
  }
 
- async function listHolders(){
-  const holders=await list({entry_type:'FilledSubstrateHolderPDI'});
+ async function listExperimentHolderReferences(ids){
   const used=new Set();
-  for(let i=0;i<holders.length;i+=100){
-   const ids=holders.slice(i,i+100).map(h=>h.entry_id);
-   const experiments=await list({and:[
-    {entry_type:'ExperimentMbePDI'},
-    {'entry_references.target_entry_id':{any:ids}}
-   ]});
-   for(const e of experiments){
-    const a=await archive(e.entry_id);
-    if(a.data.m_def!=='pdi_nomad_plugin.mbe.processes.ExperimentMbePDI')
+  const seen=new Set();
+  const cursors=new Set();
+  let cursor=null;
+
+  for(let page=0;page<1000;page++){
+   const pagination={page_size:100};
+
+   if(cursor!==null){
+    pagination.page_after_value=cursor;
+   }
+
+   const r=await request('/entries/archive/query',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({
+     owner:'visible',
+     query:{and:[
+      {entry_type:'ExperimentMbePDI'},
+      {'entry_references.target_entry_id':{any:ids}}
+     ]},
+     pagination,
+     required:{
+      metadata:{upload_id:'*'},
+      data:{
+       m_def:'*',
+       substrate_holder:'*'
+      }
+     }
+    })
+   });
+
+   if(!Array.isArray(r.data))
+    throw Error('Experiment holder search incomplete');
+
+   for(const row of r.data){
+    if(!row.entry_id)
+     throw Error('Missing experiment identity');
+
+    if(seen.has(row.entry_id))continue;
+    seen.add(row.entry_id);
+
+    const a=row.archive;
+
+    if(!a?.data||
+       a.data.m_def!=='pdi_nomad_plugin.mbe.processes.ExperimentMbePDI')
      throw Error('Unexpected experiment schema');
+
     const link=a.data.substrate_holder;
-    if(!link||typeof link==='object'&&!link.reference)continue;
-    const ref=refIdentity(link,a.metadata.upload_id);
-    if(!ref)throw Error('Unresolved experiment holder reference');
+
+    if(!link||typeof link==='object'&&!link.reference)
+     continue;
+
+    const uploadId=a.metadata?.upload_id||row.upload_id;
+
+    if(!uploadId)
+     throw Error('Missing experiment upload identity');
+
+    const ref=refIdentity(link,uploadId);
+
+    if(!ref)
+     throw Error('Unresolved experiment holder reference');
+
     used.add(ref.entry_id);
    }
+
+   const next=r.pagination?.next_page_after_value;
+
+   if(!next){
+    const total=r.pagination?.total;
+
+    if(Number.isSafeInteger(total)&&seen.size!==total)
+     throw Error('Incomplete experiment holder search');
+
+    return used;
+   }
+
+   if(cursors.has(next))
+    throw Error('Experiment holder pagination stalled');
+
+   cursors.add(next);
+   cursor=next;
   }
+
+  throw Error('Experiment holder pagination incomplete');
+ }
+
+ async function listHolders(onProgress=()=>{}){
+  onProgress('Loading filled holder catalog...');
+
+  const holders=await list({
+   entry_type:'FilledSubstrateHolderPDI'
+  });
+
+  const used=new Set();
+  let checked=0;
+
+  onProgress(
+   'Checking holder references: 0 / '+holders.length
+  );
+
+  // Three concurrent batches, at most 100 holder IDs each.
+  for(let i=0;i<holders.length;i+=300){
+   const batches=[];
+
+   for(let j=i;j<Math.min(i+300,holders.length);j+=100){
+    const ids=holders.slice(j,j+100).map(h=>h.entry_id);
+
+    batches.push(
+     listExperimentHolderReferences(ids).then(refs=>{
+      checked+=ids.length;
+
+      onProgress(
+       'Checking holder references: '+
+       checked+' / '+holders.length
+      );
+
+      return refs;
+     })
+    );
+   }
+
+   const results=await Promise.all(batches);
+
+   for(const refs of results)
+    for(const id of refs)used.add(id);
+  }
+
   return holders.filter(h=>!used.has(h.entry_id));
  }
+
  async function listRecoveryHolders(){
   return await list({
    entry_type:'FilledSubstrateHolderPDI'

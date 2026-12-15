@@ -388,7 +388,7 @@ async function populateFilter(kind){
     host.textContent='Loading options…';
 
     try{
-        const data=await current.filterOptions();
+        const data=await current.filterOptions(kind);
 
         if(current!==catalog)return;
 
