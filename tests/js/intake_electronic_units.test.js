@@ -159,3 +159,31 @@ test('Negative and overflowing values are rejected', () => {
 
     assert.throws(() => f.read(), /supported range/);
 });
+
+test('Draft reload retains the original native reference values', () => {
+    const original = {
+        carrier_density_deviation: 1.23456789012345e22,
+        electrical_resistivity: 0.123456789012345
+    };
+
+    const first = form();
+    first.load(original);
+
+    const stored = JSON.parse(JSON.stringify(
+        first.window.pdiIntakeCaptureElectronicDraft()
+    ));
+
+    const second = form();
+
+    for (const id of ['phys_carrier_deviation', 'phys_resistivity']) {
+        second.el(id).value = first.el(id).value;
+        second.el(id).dataset.pdiFieldOrigin = 'reference';
+    }
+
+    second.window.pdiIntakeRestoreElectronicDraft(stored);
+
+    const ep = second.read();
+
+    assert.equal(ep.carrier_density_deviation, original.carrier_density_deviation);
+    assert.equal(ep.electrical_resistivity, original.electrical_resistivity);
+});

@@ -886,6 +886,18 @@ async def index():
                         <h3>Sample Property Reference</h3>
 
 
+                        <label for="samplePropSearch">Search templates</label>
+                        <input id="samplePropSearch" type="search"
+                            placeholder="Material, supplier, batch ID, date">
+                        <label for="samplePropSort">Sort references</label>
+                        <select id="samplePropSort">
+                            <option value="az">Name A–Z</option>
+                            <option value="za">Name Z–A</option>
+                            <option value="delivery-new">Delivery date: newest first</option>
+                            <option value="delivery-old">Delivery date: oldest first</option>
+                            <option value="created-new">Creation date: newest first</option>
+                            <option value="created-old">Creation date: oldest first</option>
+                        </select>
                         <div class="reference-picker-row">
                             <select id="samplePropReference" onchange="pdiIntakeApplyReference()">
                                 <option value="">Loading references...</option>
@@ -974,7 +986,19 @@ async def index():
 
 
                 <div class="card">
-                    <h2>2. Batch data</h2>
+                    <div style="display:flex;align-items:center;
+                            justify-content:space-between;gap:8px;">
+                        <h2 style="margin:0;">2. Batch data</h2>
+                        <div id="intakeDraftActions" hidden>
+                            <button id="clearIntakeDraft"
+                                class="secondary" type="button"
+                                title="Clear box label, batch data and local draft">
+                                Clear form
+                            </button>
+                        </div>
+                    </div>
+                    <p id="intakeDraftStatus"
+                        class="small" role="status"></p>
 
                     <label for="supplier">
                         <span class="field-number">1.</span> Supplier
@@ -1147,6 +1171,29 @@ async def index():
                     <select id="targetUpload">
                         <option value="">Loading uploads...</option>
                     </select>
+                    <div id="intakeUploadActions"
+                        style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;">
+                        <button id="refreshUploadsButton"
+                            type="button" class="secondary">
+                            Refresh uploads
+                        </button>
+                        <a id="createUploadButton"
+                            class="secondary"
+                            href="../../gui/v2/projects"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style="display:inline-flex;align-items:center;
+                                padding:8px 12px;border-radius:6px;
+                                border:1px solid #d9dde3;
+                                text-decoration:none;">
+                            Create new upload
+                        </a>
+                        <button id="unlockIntakeButton"
+                            type="button" class="secondary" hidden>
+                            Unlock after checking NOMAD
+                        </button>
+                    </div>
+
                     <p id="uploadStatus" class="small">
                         Loading unpublished NOMAD uploads...
                     </p>
@@ -1213,7 +1260,9 @@ async def index():
 
             </div>
         </div>
-        <script src="static/intake_reference.js?v=electronic-units-1"></script>
+        <script src="static/intake_reference_catalog.js?v=1"></script>
+        <script src="static/intake_reference.js?v=reference-filter-1"></script>
+        <script src="static/intake_uploads.js?v=clear-form-2"></script>
         <script src="static/ocr/tesseract.min.js?v=7"></script>
         <script src="static/intake_box_ocr.js?v=8"></script>
         <script src="../pdi-lab/static/pdi_write_feedback.js"></script>
@@ -1405,6 +1454,7 @@ async def index():
             }
 
             function resetForm() {
+                document.getElementById('samplePropReference').value = '';
                 const linkParents=document.getElementById(
                     'checkinLinkParents'
                 );
@@ -1459,6 +1509,7 @@ async def index():
                     window.pdiIntakeApplyPhysicalDefaults();
                 }
 
+                window.PdiIntakeDraft?.clear();
             }
 
             async function previewArchive() {
@@ -1605,15 +1656,20 @@ async def index():
 
                     return window.PdiBatchRepair.save();
                 }
-                return window.PdiWriteFeedback.run(
+                try {
+                    return await window.PdiWriteFeedback.run(
                     'substrate-checkin',
                     'Uploading and processing substrates in NOMAD',
                     ()=>saveToNomadImpl(),
                     document.activeElement
                 );
+                } finally {
+                    intakeUploads.sync();
+                }
             }
 
             async function saveToNomadImpl() {
+                if (!intakeUploads.canSave()) return;
                 const linkParentsRequested = Boolean(
                     document.getElementById('checkinLinkParents').checked
                 );
@@ -1686,7 +1742,10 @@ async def index():
                     return;
                 }
 
-                saveButton.disabled = true;
+                if (window.PdiIntakeDraft &&
+                    !window.PdiIntakeDraft.confirmAttachments()) return;
+
+                if (!intakeUploads.beginSave()) return;
                 saveStatus.textContent = 'Preparing archive...';
                 let assetWriteAttempted = false;
                 let batchSubmitted = false;
@@ -1900,6 +1959,7 @@ async def index():
                         });
                     }
 
+                    intakeUploads.confirmSave();
                     resetForm();
                     window.pdiIntakeUploadFeedback.showSuccessAndOpenUpload({
                         statusElement: saveStatus,
@@ -1927,117 +1987,26 @@ async def index():
                 } finally {
                     // Never allow a second submission after the server accepted
                     // the batch: the original normalizer may overwrite children.
-                    saveButton.disabled = batchWriteAttempted;
+                    intakeUploads.finishSave(
+                        assetWriteAttempted || batchWriteAttempted
+                    );
+                    window.PdiIntakeDraft?.flushClear?.();
                 }
             }
 
-            async function loadUploads() {
-                if (REPAIR_MODE) return;
-                const select = document.getElementById('targetUpload');
-                const status = document.getElementById('uploadStatus');
+            const intakeUploads = window.PdiIntakeUploads.mount({
+                enabled: !REPAIR_MODE,
+                apiBase: nomadApiBase
+            });
 
-                select.innerHTML =
-                    '<option value="">Loading uploads...</option>';
-                status.textContent =
-                    'Loading unpublished NOMAD uploads...';
+            window.pdiIntakeUploadState = intakeUploads;
 
-                const params = new URLSearchParams();
-                params.append('roles', 'main_author');
-                params.append('roles', 'coauthor');
-                params.append('page_size', '100');
-
-                try {
-                    const response = await fetch(
-                        nomadApiBase() + '/uploads?' + params.toString()
-                    );
-
-                    if (!response.ok) {
-                        throw new Error(
-                            'Upload request failed: ' + response.status
-                        );
-                    }
-
-                    const result = await response.json();
-
-                    const uploads = (result.data || []).filter(
-                        function(upload) {
-                            return !upload.published;
-                        }
-                    );
-
-                    select.innerHTML =
-                        '<option value="">Select target upload...</option>';
-
-                    uploads.forEach(function(upload) {
-                        const option = document.createElement('option');
-                        option.value = upload.upload_id;
-
-                        const name =
-                            upload.upload_name || 'Unnamed upload';
-                        const entries =
-                            upload.entries !== undefined
-                                ? upload.entries
-                                : '?';
-
-                        option.textContent =
-                            name +
-                            ' — ' +
-                            upload.upload_id +
-                            ' (' +
-                            entries +
-                            ' entries)';
-
-                        select.appendChild(option);
-                    });
-
-                    status.textContent =
-                        uploads.length +
-                        ' unpublished upload(s) listed; staging checked at save.';
-                } catch (error) {
-                    select.innerHTML =
-                        '<option value="">Could not load uploads</option>';
-                    status.textContent =
-                        'Error: ' + error.message;
-                }
+            function loadUploads() {
+                return intakeUploads.refresh();
             }
-
-            document
-                .getElementById('targetUpload')
-                .addEventListener('change', function() {
-                    if (REPAIR_MODE) return;
-                    const hasUpload = Boolean(this.value);
-                    document.getElementById('saveButton').disabled = !hasUpload;
-                    const status = document.getElementById('saveStatus');
-                    status.className = hasUpload ? 'small' : 'warning';
-                    status.textContent =
-                        hasUpload ? 'Ready: validated SubstrateMbe upload.'
-                            : 'Choose a writable upload before saving.';
-                });
-
-            let intakeRefreshPromise = null;
 
             function refreshIntakeUploads() {
-                if (REPAIR_MODE) return Promise.resolve();
-                if (intakeRefreshPromise) {
-                    return intakeRefreshPromise;
-                }
-
-                const select = document.getElementById('targetUpload');
-                const oldUpload = select.value;
-
-                intakeRefreshPromise = loadUploads().then(function() {
-                    if (Array.from(select.options).some(function(opt) {
-                        return opt.value === oldUpload;
-                    })) {
-                        select.value = oldUpload;
-                    }
-
-                    document.getElementById('saveButton').disabled = !Boolean(select.value);
-                }).finally(function() {
-                    intakeRefreshPromise = null;
-                });
-
-                return intakeRefreshPromise;
+                return intakeUploads.refresh();
             }
 
             window.addEventListener('message', function(event) {
@@ -2546,6 +2515,7 @@ document.addEventListener('DOMContentLoaded', function () {
 </script>
 
 <script src="static/intake_batch_repair.js?v=repair-save-feedback-6"></script>
+<script src="static/intake_draft.js?v=clear-form-2"></script>
 </body>
     </html>
     """

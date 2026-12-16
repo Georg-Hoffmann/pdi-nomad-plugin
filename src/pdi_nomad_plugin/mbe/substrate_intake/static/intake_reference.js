@@ -30,6 +30,46 @@
 
     const electronicReferenceValues = new Map();
 
+    window.pdiIntakeCaptureElectronicDraft = function () {
+        return [...electronicReferenceValues.entries()].filter(
+            ([id, original]) =>
+                el(id).dataset.pdiFieldOrigin === 'reference' &&
+                el(id).value !== '' &&
+                Number(el(id).value) === original.displayValue
+        );
+    };
+
+    window.pdiIntakeRestoreElectronicDraft = function (entries) {
+        electronicReferenceValues.clear();
+
+        if (!Array.isArray(entries)) return;
+
+        for (const entry of entries) {
+            if (!Array.isArray(entry) || entry.length !== 2) continue;
+
+            const [id, original] = entry;
+
+            const field = electronicFields.find(
+                definition => definition[0] === id
+            );
+
+            if (!field || !original) continue;
+
+            const factor = field[3];
+
+            if (
+                Number.isFinite(original.nativeValue) &&
+                original.nativeValue >= 0 &&
+                original.nativeValue / factor === original.displayValue &&
+                el(id).dataset.pdiFieldOrigin === 'reference' &&
+                el(id).value !== '' &&
+                Number(el(id).value) === original.displayValue
+            ) {
+                electronicReferenceValues.set(id, original);
+            }
+        }
+    };
+
     function setNum(id, value) {
         el(id).value = value === undefined || value === null ? '' : String(value);
     }
@@ -59,6 +99,8 @@
         'phys_bravais', 'phys_conductivity',
         'phys_carrier_density', 'phys_carrier_deviation', 'phys_resistivity'
     ];
+    window.pdiIntakeDraftFieldIds = () => [...ownedFields];
+
     const hasValue = node => String(node.value ?? '').trim() !== '';
     const defaultOnly = node => !node.dataset.pdiFieldOrigin &&
         (node.dataset.pdiDefaultApplied === 'true' ||
@@ -434,64 +476,157 @@
         finally { window.__pdiIntakeForceReference = false; }
     };
 
-    window.pdiIntakeApplyReference = function () {
-        const index = Number(el('samplePropReference').value);
-        if (!el('samplePropReference').value || !Number.isInteger(index) || !references[index]) {
-            status('Select a Sample Prop Reference first.'); return;
+    let referenceLoading = false;
+    let referenceGeneration = 0;
+
+    function renderReferenceChoices(preferred) {
+        if (referenceLoading) return;
+
+        const select = el('samplePropReference');
+        const current = preferred === undefined ? select.value : preferred;
+
+        const matches = window.PdiIntakeReferenceCatalog.filterAndSort(
+            references,
+            el('samplePropSearch').value,
+            el('samplePropSort').value
+        );
+
+        select.innerHTML =
+            '<option value="">Select Sample Prop Reference...</option>';
+
+        for (const reference of matches) {
+            const option = document.createElement('option');
+            option.value = reference.key;
+            option.textContent =
+                window.PdiIntakeReferenceCatalog.label(reference);
+
+            select.appendChild(option);
         }
-        try { applyData(references[index].data); }
-        catch (e) { status('Reference error: ' + e.message); }
+
+        select.value = matches.some(ref => ref.key === current)
+            ? current : '';
+
+        status(
+            matches.length + ' / ' + references.length +
+            ' reference entries match. Select a template to apply its properties.'
+        );
+    }
+
+    el('samplePropSearch').addEventListener('input', () => {
+        renderReferenceChoices();
+    });
+
+    el('samplePropSort').addEventListener('change', () => {
+        renderReferenceChoices();
+    });
+
+    window.pdiIntakeApplyReference = function () {
+        const key = el('samplePropReference').value;
+        const reference = references.find(item => item.key === key);
+
+        if (!reference) {
+            status('Select a Sample Prop Reference first.');
+            return;
+        }
+
+        try {
+            applyData(reference.data);
+        } catch (error) {
+            status('Reference error: ' + error.message);
+        }
     };
 
     window.pdiIntakeLoadReferences = async function () {
+        if (referenceLoading) return;
+
         const select = el('samplePropReference');
-        const previous = select.value ? references[Number(select.value)] : null;
-        select.innerHTML = '<option value="">Loading...</option>';
+        const previous = select.value;
+
+        referenceLoading = true;
+        select.disabled = true;
+
         status('Searching visible NOMAD entries...');
-        references = [];
+
+        const collected = [];
+        const seen = new Set();
+
+        const generation = ++referenceGeneration;
+
         let after = null;
+        let complete = false;
+
         try {
-            for (let page = 0; page < 10; page++) {
+            for (let page = 0; page < 1000; page++) {
                 const pagination = {page_size: 100};
+
                 if (after) pagination.page_after_value = after;
-                const response = await fetch(nomadApiBase() + '/entries/archive/query', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({
-                        owner: 'visible', query: {entry_type: 'SubstrateBatchMbe'},
-                        pagination: pagination, required: {data: '*', metadata: '*'}
-                    })
-                });
-                if (!response.ok) throw new Error('HTTP ' + response.status);
-                const payload = await response.json();
-                for (const record of (payload.data || [])) {
-                    const archive = record.archive || record;
-                    const data = archive.data || {};
-                    const name = String(data.lab_id || data.name ||
-                        archive.metadata && archive.metadata.entry_name || '');
-                    if (name && data && Object.keys(data).length) {
-                        references.push({name: name, data: data});
+
+                const response = await fetch(
+                    nomadApiBase() + '/entries/archive/query',
+                    {
+                        method: 'POST',
+                        headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({
+                            owner: 'visible',
+                            query: {entry_type: 'SubstrateBatchMbe'},
+                            pagination,
+                            required: {data: '*', metadata: '*'}
+                        })
                     }
+                );
+
+                if (!response.ok) {
+                    throw new Error('HTTP ' + response.status);
                 }
-                after = payload.pagination && payload.pagination.next_page_after_value;
-                if (!after) break;
+
+                const payload = await response.json();
+
+                if (!Array.isArray(payload.data)) {
+                    throw new Error('Invalid reference catalog response.');
+                }
+
+                payload.data.forEach((record, index) => {
+                    const reference =
+                        window.PdiIntakeReferenceCatalog.fromRecord(
+                            record,
+                            generation + ':' + page + ':' + index
+                        );
+
+                    if (reference) collected.push(reference);
+                });
+
+                after = payload.pagination?.next_page_after_value;
+
+                if (!after) {
+                    complete = true;
+                    break;
+                }
+
+                if (seen.has(after)) {
+                    throw new Error('Reference pagination stalled.');
+                }
+
+                seen.add(after);
             }
-            select.innerHTML = '<option value="">Select Sample Prop Reference...</option>';
-            references.forEach((ref, index) => {
-                const opt = document.createElement('option');
-                opt.value = String(index);
-                opt.textContent = ref.name;
-                select.appendChild(opt);
-            });
-            if (previous) {
-                const selected = references.findIndex(r => r.name === previous.name);
-                if (selected >= 0) select.value = String(selected);
-            }
-            status(references.length + ' reference entries available. ' +
-                'Select one to apply its properties automatically.');
-        } catch (e) {
-            select.innerHTML = '<option value="">Reference search unavailable</option>';
-            status('Reference query failed (' + e.message + ').');
+
+            if (!complete) throw new Error('Incomplete reference listing.');
+
+            references = [...new Map(
+                collected.map(reference => [reference.key, reference])
+            ).values()];
+
+            referenceLoading = false;
+
+            renderReferenceChoices(previous);
+
+        } catch (error) {
+            status(
+                'Reference query failed: ' + error.message +
+                '. Previously loaded references retained.'
+            );
+        } finally {
+            referenceLoading = false;
+            select.disabled = false;
         }
     };
 
