@@ -1120,9 +1120,9 @@ async def index():
                             <select id="phys_conductivity"><option value="">Not specified</option></select>
                             <label for="phys_carrier_density">Carrier density [cm⁻³]</label>
                             <input id="phys_carrier_density" type="number" min="0" step="any" placeholder="optional">
-                            <label for="phys_carrier_deviation">Carrier-density uncertainty [m⁻³]</label>
+                            <label for="phys_carrier_deviation">Carrier-density uncertainty [cm⁻³]</label>
                             <input id="phys_carrier_deviation" type="number" min="0" step="any" placeholder="optional">
-                            <label for="phys_resistivity">Electrical resistivity [Ω·m]</label>
+                            <label for="phys_resistivity">Electrical resistivity [Ω·cm]</label>
                             <input id="phys_resistivity" type="number" min="0" step="any" placeholder="optional">
                             <h4>Dopants</h4>
                             <div id="pdiDopantRows"></div>
@@ -1213,7 +1213,7 @@ async def index():
 
             </div>
         </div>
-        <script src="static/intake_reference.js?v=10"></script>
+        <script src="static/intake_reference.js?v=electronic-units-1"></script>
         <script src="static/ocr/tesseract.min.js?v=7"></script>
         <script src="static/intake_box_ocr.js?v=8"></script>
         <script src="../pdi-lab/static/pdi_write_feedback.js"></script>

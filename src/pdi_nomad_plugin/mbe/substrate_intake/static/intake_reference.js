@@ -17,6 +17,19 @@
         section && Object.prototype.hasOwnProperty.call(section, name)
             ? section[name] : null;
 
+    // Native NOMAD units are deliberately preserved.
+    // The final column converts a displayed value to its native unit.
+    const electronicFields = [
+        ['phys_carrier_density', 'carrier_density',
+            'Carrier density', 1],
+        ['phys_carrier_deviation', 'carrier_density_deviation',
+            'Carrier-density uncertainty', 1e6],
+        ['phys_resistivity', 'electrical_resistivity',
+            'Electrical resistivity', 0.01]
+    ];
+
+    const electronicReferenceValues = new Map();
+
     function setNum(id, value) {
         el(id).value = value === undefined || value === null ? '' : String(value);
     }
@@ -213,6 +226,7 @@
         dopantRows.dataset.pdiFieldOrigin = 'box';
     };
     window.pdiIntakeResetPhysicalProperties = function () {
+        electronicReferenceValues.clear();
         ['phys_carrier_density', 'phys_carrier_deviation', 'phys_resistivity']
             .forEach(id => setNum(id, null));
         ['phys_bravais', 'phys_conductivity'].forEach(id => { el(id).value = ''; });
@@ -228,14 +242,27 @@
         const ep = {};
         const conductivity = el('phys_conductivity').value;
         if (conductivity) ep.conductivity_type = conductivity;
-        const numbers = [
-            ['phys_carrier_density', 'carrier_density', 'Carrier density'],
-            ['phys_carrier_deviation', 'carrier_density_deviation', 'Carrier-density uncertainty'],
-            ['phys_resistivity', 'electrical_resistivity', 'Electrical resistivity']
-        ];
-        numbers.forEach(([id, key, label]) => {
+        electronicFields.forEach(([id, key, label, factor]) => {
             const v = num(id, label);
-            if (v !== null) ep[key] = v;
+            if (v === null) return;
+
+            // Preserve an unchanged imported value exactly, including
+            // during batch repair, rather than introducing roundoff.
+            const original = electronicReferenceValues.get(id);
+            if (
+                original &&
+                el(id).dataset.pdiFieldOrigin === 'reference' &&
+                original.displayValue === v
+            ) {
+                ep[key] = original.nativeValue;
+                return;
+            }
+
+            const nativeValue = v * factor;
+            if (!Number.isFinite(nativeValue)) {
+                throw new Error(label + ' exceeds the supported range.');
+            }
+            ep[key] = nativeValue;
         });
         if (Object.keys(ep).length) result.electronic_properties = ep;
 
@@ -366,9 +393,27 @@
         }
         const ep = data.electronic_properties || {};
         apply('phys_conductivity', ep.conductivity_type, true);
-        apply('phys_carrier_density', scalar(ep, 'carrier_density'));
-        apply('phys_carrier_deviation', scalar(ep, 'carrier_density_deviation'));
-        apply('phys_resistivity', scalar(ep, 'electrical_resistivity'));
+        electronicFields.forEach(([id, key, label, factor]) => {
+            const raw = scalar(ep, key);
+            if (raw === null || raw === undefined || raw === '') return;
+
+            const nativeValue = Number(raw);
+            const displayValue = nativeValue / factor;
+
+            if (!Number.isFinite(displayValue) || displayValue < 0) {
+                throw new Error('Invalid reference value: ' + label);
+            }
+
+            if (referenceField(id, displayValue)) {
+                electronicReferenceValues.set(id, {
+                    nativeValue,
+                    displayValue
+                });
+                copied++;
+            } else {
+                kept++;
+            }
+        });
         if (dopantRows.dataset.pdiFieldOrigin !== 'box' &&
             (!dopantRows.children.length ||
               dopantRows.dataset.pdiFieldOrigin === 'reference')) {
