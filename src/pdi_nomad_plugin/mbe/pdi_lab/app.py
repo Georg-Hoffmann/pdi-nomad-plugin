@@ -21,7 +21,10 @@ from pdi_nomad_plugin.mbe.pdi_lab.eln_persistence import (
     create_eln_persistence_router,
 )
 
+from .growth_hdf5_catalog import router as growth_hdf5_router
+
 NOMAD_GUI_V2_MAJOR = 2
+
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATE_DIR = BASE_DIR / 'templates'
@@ -29,6 +32,7 @@ STATIC_DIR = BASE_DIR / 'static'
 
 
 app = FastAPI()
+app.include_router(growth_hdf5_router)
 
 _h5web_dir = STATIC_DIR / 'h5web_lr'
 
@@ -127,7 +131,7 @@ async def samples():
     injection = dashboard_config_script()
     return dashboard_html(
         html.replace('</head>', injection + '</head>', 1),
-        ('sample_lifecycle.js', 'sample_details.js'),
+        ('sample_lifecycle.js', 'hdf5_channels.js', 'sample_details.js'),
     )
 
 
@@ -272,6 +276,14 @@ async def javascript():
 async def sample_lifecycle_javascript():
     return FileResponse(
         BASE_DIR.parent / 'pdi_lab' / 'static' / 'sample_lifecycle.js',
+        media_type='application/javascript',
+    )
+
+
+@app.get('/static/hdf5_channels.js')
+async def hdf5_channels_javascript():
+    return FileResponse(
+        STATIC_DIR / 'hdf5_channels.js',
         media_type='application/javascript',
     )
 

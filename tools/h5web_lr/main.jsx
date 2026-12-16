@@ -58,7 +58,7 @@ try {
         >
             <App
                 initialPath={path}
-                sidebarOpen={false}
+                sidebarOpen={q.get('view') === 'growth'}
                 disableDarkMode
             />
         </H5GroveProvider>
@@ -67,7 +67,7 @@ try {
 } catch (error) {
     root.render(
         <p style={{padding: '16px', color: '#b02020'}}>
-            Laser reflectometry unavailable: {error.message}
+            HDF5 data unavailable: {error.message}
         </p>
     );
 }

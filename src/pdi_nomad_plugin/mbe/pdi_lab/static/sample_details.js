@@ -648,7 +648,7 @@
             height:185,margin:{l:30,r:20,t:12,b:55},showlegend:false,
             xaxis:{type:'date',title:utc.label,range:[new Date(utc.lo).toISOString().slice(0,-1),new Date(utc.hi).toISOString().slice(0,-1)]},
             yaxis:{visible:false,range:[0,1],fixedrange:true}
-        },{responsive:true,displaylogo:false});
+        },{responsive:true,displaylogo:false,scrollZoom:false});
         graph.on('plotly_click',clicked);
         thumbnailRail(graph,utc);
         // Keep a keyboard-accessible event list without forcing image downloads.
@@ -5709,7 +5709,7 @@
                     const map=xrd&&!!rsmKind(f);
                     const target=node('div',null,'dossier-plot'+(map?' dossier-map-plot':''));cell.append(target);
                     const plotly=await plotLibrary();
-                    if(target.isConnected) await plotly.newPlot(target,map?compactMapTraces(f.figure.data):f.figure.data,map?compactMapLayout(f.figure.layout):xrd?xrdLayout(f.figure.layout):f.figure.layout||{}, {responsive:true,displaylogo:false});
+                    if(target.isConnected) await plotly.newPlot(target,map?compactMapTraces(f.figure.data):f.figure.data,map?compactMapLayout(f.figure.layout):xrd?xrdLayout(f.figure.layout):f.figure.layout||{}, {responsive:true,displaylogo:false,scrollZoom:false});
                 }
             }
         }
@@ -5733,7 +5733,7 @@
                     const plot=afmPlot(preview), target=node('div',null,'dossier-plot dossier-map-plot');
                     card.append(target);
                     const plotly=await plotLibrary();
-                    if(target.isConnected)await plotly.newPlot(target,plot.data,plot.layout,{responsive:true,displaylogo:false});
+                    if(target.isConnected)await plotly.newPlot(target,plot.data,plot.layout,{responsive:true,displaylogo:false,scrollZoom:false});
                 }catch(error){status.textContent='Could not display FLT: '+error.message;}
             }
             if(!file) {
@@ -6136,6 +6136,17 @@
                         continue;
                     }
                     const fields={m_def:'*',name:'*',lab_id:'*',datetime:'*',figures:'*',data_file:'*'};
+                    if(method==='Growth'&&!item.manual){
+                        fields.hdf5_file='*';
+                        fields.steps='*';
+                        fields.shutters={
+                            name:'*',
+                            shutter_status:{
+                                time:'*',
+                                value:'*'
+                            }
+                        };
+                    }
                     if(method==='Hall')fields.results={name:'*'};
                     if(method==='AFM')fields.results={image:'*',crop_image:'*',roughness:'*',scale:'*',surface_features:'*'};
                     if(method==='Reflectometry'){
@@ -6162,6 +6173,7 @@
 
                     const [e]=await datasetData(
                         item.id+':'+(
+                            method==='Growth'?'growth-hdf5':
                             method==='Reflectometry'?'reflectometry':
                             method==='AFM'?'afm':
                             method==='Hall'?'hall':'figures'
@@ -6180,19 +6192,22 @@
                     if(method==='Shutters')figures=figures.filter(f=>/shutter/i.test(f.label||''));
                     if(method==='Pyrometry')figures=figures.filter(f=>/temperat/i.test(f.label||''));
                     if(method==='Reflectometry'&&item.inline)figures=figures.filter(f=>/reflect|laser/i.test(f.label||''));
-                    if(
-                        e.data.data_file&&
-                        method==='Growth'&&!item.manual
-                    ){
+                    let growthCatalogReady=false;
+
+                    if(method==='Growth'&&!item.manual){
                         try{
-                            const extra=await datasetData(
-                                'epic-raw:'+e.entry_id+':'+method,
-                                ()=>epicRawFigures(base,e,method)
+                            const catalog=await root.PdiHdf5Channels.show(
+                                base,e,card,datasetData,plotLibrary
                             );
-                            figures=[...figures,...extra];
+
+                            growthCatalogReady=Boolean(catalog?.ready);
+
+                            figures=root.PdiHdf5Channels.remainingFigures(
+                                figures,e,catalog
+                            );
                         }catch(error){
                             card.append(node('p',
-                                'Could not load EPIC series: '+error.message
+                                'HDF5 channels unavailable: '+error.message
                             ));
                         }
                     }
@@ -6207,7 +6222,7 @@
                         await showFigures(card,figures,method);
                     }
 
-                    if(!useH5Web&&!figures.length&&!(method==='AFM'&&(e.data.results||[]).some(r=>r.image||r.crop_image)))card.append(node('p','No ready-to-display figure in this archive. Open the original NOMAD entry for raw/HDF5 or plugin-specific data.'));
+                    if(!growthCatalogReady&&!useH5Web&&!figures.length&&!(method==='AFM'&&(e.data.results||[]).some(r=>r.image||r.crop_image)))card.append(node('p','No ready-to-display figure in this archive. Open the original NOMAD entry for raw/HDF5 or plugin-specific data.'));
                     if(method==='Growth'){
                         try{
                             await addRheedGrowthTimeline(card,item,life,catalog,scoped(),base,
