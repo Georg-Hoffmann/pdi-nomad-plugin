@@ -10,6 +10,8 @@
     'use strict';
     const FILLED = 'pdi_nomad_plugin.mbe.instrument.FilledSubstrateHolderPDI';
     const EXP = 'pdi_nomad_plugin.mbe.processes.ExperimentMbePDI';
+    const EMPTY = 'pdi_nomad_plugin.mbe.processes.EmptySubstrateHolderPDI';
+    const PHYSICAL = 'pdi_nomad_plugin.mbe.instrument.SubstrateHolderPDI';
     const FILM = 'pdi_nomad_plugin.mbe.materials.ThinFilmMbe';
     const STACK = 'pdi_nomad_plugin.mbe.materials.ThinFilmStackMbePDI';
     const FILM_REF = 'nomad_material_processing.general.ThinFilmReference';
@@ -123,6 +125,138 @@
             }
             return writeNewArchive(uploadId, filename, filled);
         }
+        async function ensureEmpty(
+            filledReference,
+            physicalReference,
+            timestamp
+        ) {
+            const loading = refIdentity(filledReference);
+            const physical = refIdentity(physicalReference);
+
+            if (!loading || !physical) {
+                throw new Error('Invalid holder references.');
+            }
+
+            const time = Date.parse(timestamp);
+
+            if (!Number.isFinite(time)) {
+                throw new Error('Invalid empty event timestamp.');
+            }
+
+            const sameReference = (value, expected) => {
+                const actual = refIdentity(value);
+                return actual &&
+                    actual.uploadId === expected.uploadId &&
+                    actual.entryId === expected.entryId;
+            };
+
+            const original = await getArchive(loading.entryId);
+
+            if (archiveType(original) !== FILLED) {
+                throw new Error('Expected FilledSubstrateHolderPDI.');
+            }
+
+            if (!sameReference(
+                original.data.substrate_holder,
+                physical
+            )) {
+                throw new Error('Loading belongs to another holder.');
+            }
+
+            const holder = await getArchive(physical.entryId);
+
+            if (archiveType(holder) !== PHYSICAL) {
+                throw new Error('Expected physical SubstrateHolderPDI.');
+            }
+
+            const loadTime = Date.parse(
+                original.data.datetime ||
+                original.metadata?.entry_create_time ||
+                ''
+            );
+
+            if (Number.isFinite(loadTime) && time < loadTime) {
+                throw new Error('Empty event precedes loading.');
+            }
+
+            // Stable identity: one dashboard empty event per loading.
+            // Never use a new timestamp in the filename on retry.
+            const filename =
+                'holder_empty_' +
+                loading.entryId +
+                '.archive.json';
+
+            const entryId = await entryIdForFile(
+                loading.uploadId,
+                filename
+            );
+
+            const verify = archive => {
+                if (archiveType(archive) !== EMPTY ||
+                    !sameReference(
+                        archive.data.filled_substrate_holder,
+                        loading
+                    ) ||
+                    !sameReference(
+                        archive.data.empty_substrate_holder,
+                        physical
+                    )) {
+                    throw new Error(
+                        'Empty event references could not be verified.'
+                    );
+                }
+
+                const eventTime = Date.parse(archive.data.datetime);
+
+                if (!Number.isFinite(eventTime) ||
+                    (Number.isFinite(loadTime) &&
+                     eventTime < loadTime)) {
+                    throw new Error('Invalid stored empty event timestamp.');
+                }
+            };
+
+            const existing = await getArchive(entryId, true);
+
+            if (existing) {
+                verify(existing);
+                return {
+                    uploadId: loading.uploadId,
+                    entryId,
+                    filename,
+                    reference: ref(loading.uploadId, entryId),
+                    reused: true
+                };
+            }
+
+            if (original.metadata?.published === true ||
+                holder.metadata?.published === true) {
+                throw new Error('Published holder entries are read-only.');
+            }
+
+            const data = {
+                m_def: EMPTY,
+                datetime: new Date(time).toISOString(),
+                filled_substrate_holder: {
+                    reference: ref(
+                        loading.uploadId,
+                        loading.entryId
+                    )
+                }
+            };
+
+            // Use the native NOMAD writer. The normalizer owns
+            // holder tags, released samples and physical references.
+            const result = await writeNewArchive(
+                loading.uploadId,
+                filename,
+                data
+            );
+
+            verify(await getArchive(result.entryId));
+
+            return {...result, reused: false};
+        }
+
         async function createExperiment(uploadId, filename, experiment, filledReference) {
             if (experiment.m_def !== EXP || experiment.samples !== undefined) throw new Error('Invalid experiment or prepopulated samples');
             const data = Object.assign({}, experiment, {
@@ -720,7 +854,7 @@
             }
             return results;
         }
-        return {getArchive, writeNewArchive, createFilled, createExperiment, ensureExperiment, addExtraLayers, editStack, ensureGrowthParent};
+        return {getArchive, writeNewArchive, createFilled, ensureEmpty, createExperiment, ensureExperiment, addExtraLayers, editStack, ensureGrowthParent};
     }
     return {createClient, ref, refIdentity};
 });

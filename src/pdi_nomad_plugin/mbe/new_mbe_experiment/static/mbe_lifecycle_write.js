@@ -14,18 +14,250 @@
 })(typeof window!=='undefined'?window:null,function(){
     'use strict';
 
-function holderWorkflowStatus(data) {
-    const tags = Array.isArray(data && data.tags) ? data.tags : [];
-    const empty = tags.includes('empty');
-    const filled = tags.includes('filled');
-    const grown = tags.includes('grown');
-    const legacy = tags.includes('ungrown');
+const HOLDER_STATE_TAGS = Object.freeze([
+    'empty',
+    'filled',
+    'fresh',
+    'grown',
+    'ungrown',
+    'cancelled'
+]);
 
-    if (legacy || (empty && (filled || grown)) ||
-        (grown && !filled) || (!empty && !filled)) {
+function holderWorkflowStatus(data) {
+    if (!data || typeof data !== 'object') {
         return 'unknown';
     }
-    return empty ? 'empty' : (grown ? 'grown' : 'filled');
+
+    if (data.tags != null && !Array.isArray(data.tags)) {
+        return 'unknown';
+    }
+
+    const tags = data.tags || [];
+
+    const empty = tags.includes('empty');
+    const filled = tags.includes('filled');
+    const fresh = tags.includes('fresh');
+    const grown = tags.includes('grown');
+    const legacy = tags.includes('ungrown');
+    const cancelled = tags.includes('cancelled');
+
+    // Do not interpret invalid physical holder states
+    // as available holders.
+    if (
+        legacy ||
+        cancelled ||
+        (fresh && !filled) ||
+        (empty && (filled || grown)) ||
+        (grown && !filled)
+    ) {
+        return 'unknown';
+    }
+
+    if (grown) return 'grown';
+    if (filled) return 'filled';
+
+    // Both explicitly empty and untagged holders are empty.
+    return 'empty';
+}
+
+async function holderLifecycleCapabilities(fetcher, base) {
+    const url = base.replace(/\/api\/v1\/?$/, '') +
+        '/dashboards/new-mbe-experiment/api/holder-lifecycle/capabilities';
+
+    const response = await fetcher(url);
+
+    if (!response.ok) {
+        throw new Error('Holder lifecycle capability check failed.');
+    }
+
+    const result = await response.json();
+
+    if (typeof result.empty_event !== 'boolean') {
+        throw new Error('Invalid holder lifecycle capability response.');
+    }
+
+    return result;
+}
+
+function holderLoadingAction(physicalData, loadingData) {
+    const state = holderWorkflowStatus(physicalData);
+    const tags = Array.isArray(loadingData?.tags)
+        ? loadingData.tags : [];
+
+    if (tags.includes('cancelled')) return null;
+
+    if (state === 'filled' &&
+        (tags.includes('fresh') || tags.includes('filled')) &&
+        !tags.includes('grown')) {
+        return 'cancel';
+    }
+
+    if (state === 'grown' &&
+        tags.includes('grown')) {
+        return 'empty';
+    }
+
+    return null;
+}
+
+function holderReleaseVerified(physicalData, loadingData, action) {
+    if (holderWorkflowStatus(physicalData) !== 'empty') {
+        return false;
+    }
+
+    const tags = Array.isArray(loadingData?.tags)
+        ? loadingData.tags : [];
+
+    if (action === 'cancel') {
+        return tags.includes('cancelled') &&
+            !tags.includes('fresh') &&
+            !tags.includes('grown');
+    }
+
+    if (action === 'empty') {
+        return tags.includes('grown') &&
+            !tags.includes('fresh') &&
+            !tags.includes('cancelled');
+    }
+
+    return false;
+}
+
+async function endHolderLoading(options) {
+    const {
+        writer,
+        physicalRef,
+        loadingRef,
+        action,
+        findEmptyEvents,
+        timestamp,
+        wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+    } = options;
+
+    const physicalId = entryIdFromReference(physicalRef);
+    const loadingId = entryIdFromReference(loadingRef);
+
+    if (!physicalId || !loadingId) {
+        throw new Error('Missing holder or loading reference.');
+    }
+
+    if (!['cancel', 'empty'].includes(action)) {
+        throw new Error('Invalid holder empty action.');
+    }
+
+    const normalizeRef = value => {
+        if (typeof value === 'object' && value) value = value.reference;
+        return String(value || '').replace(/#data$/, '#/data');
+    };
+
+    const sameRef = (left, right) =>
+        normalizeRef(left) === normalizeRef(right);
+
+    const verifyEvent = async entryId => {
+        const archive = await writer.getArchive(entryId);
+
+        if (
+            archive.data.m_def !==
+                'pdi_nomad_plugin.mbe.processes.EmptySubstrateHolderPDI' ||
+            !sameRef(archive.data.filled_substrate_holder, loadingRef) ||
+            !sameRef(archive.data.empty_substrate_holder, physicalRef)
+        ) {
+            throw new Error('Empty event does not match the selected loading.');
+        }
+    };
+
+    const before = await writer.getArchive(loadingId);
+    const physical = await writer.getArchive(physicalId);
+
+    if (
+        before.data.m_def !==
+            'pdi_nomad_plugin.mbe.instrument.FilledSubstrateHolderPDI' ||
+        physical.data.m_def !==
+            'pdi_nomad_plugin.mbe.instrument.SubstrateHolderPDI' ||
+        !sameRef(before.data.substrate_holder, physicalRef)
+    ) {
+        throw new Error('Holder loading identity mismatch.');
+    }
+
+    // Only historical sample and insert references are compared.
+    // Normalizer-generated metadata may legitimately change.
+    const positions = data => JSON.stringify(
+        (data.positions || []).map(position => ({
+            name: position.name,
+            substrate: normalizeRef(position.substrate),
+            insert: normalizeRef(position.insert_reduction)
+        })).sort((left, right) =>
+            String(left.name).localeCompare(String(right.name))
+        )
+    );
+
+    const originalPositions = positions(before.data);
+
+    // Reuse a manually generated Empty event, if present.
+    const existing = [...new Set(
+        await findEmptyEvents(loadingRef)
+    )];
+
+    if (existing.length > 1) {
+        throw new Error(
+            'Multiple Empty events found for the same loading. Inspect NOMAD.'
+        );
+    }
+
+    let eventId;
+
+    if (existing.length === 1) {
+        eventId = existing[0];
+        await verifyEvent(eventId);
+    } else {
+        if (holderLoadingAction(physical.data, before.data) !== action) {
+            throw new Error(
+                'Holder state changed. Reload before emptying.'
+            );
+        }
+
+        const event = await writer.ensureEmpty(
+            loadingRef,
+            physicalRef,
+            timestamp
+        );
+
+        eventId = event.entryId;
+        await verifyEvent(eventId);
+    }
+
+    // The plugin, not the dashboard, derives the final tags.
+    for (let attempt = 0; attempt < 30; attempt++) {
+        const [holderAfter, loadingAfter] = await Promise.all([
+            writer.getArchive(physicalId),
+            writer.getArchive(loadingId)
+        ]);
+
+        if (positions(loadingAfter.data) !== originalPositions) {
+            throw new Error(
+                'Historical loading positions changed during emptying.'
+            );
+        }
+
+        if (holderReleaseVerified(
+            holderAfter.data,
+            loadingAfter.data,
+            action
+        )) {
+            return {
+                eventId,
+                physical: holderAfter,
+                loading: loadingAfter
+            };
+        }
+
+        await wait(1000);
+    }
+
+    throw new Error(
+        'Empty event exists, but holder/loading status is not verified. ' +
+        'Check the normalizer and reload NOMAD. Do not create another event.'
+    );
 }
 
 function filledPhysicalReference(data) {
@@ -64,6 +296,14 @@ function entryIdFromReference(reference) {
 
         if(!PdiSampleLifecycle)
             throw Error('Sample lifecycle model missing');
+
+        const getCapabilities = deps.getHolderCapabilities ||
+            (typeof window !== 'undefined'
+                ? () => holderLifecycleCapabilities(fetch, nomadApiBase())
+                : async () => ({empty_event: false}));
+
+        const eventWait = deps.wait ||
+            (ms => new Promise(resolve => setTimeout(resolve, ms)));
 
 async function captureProcessingHistory(filled, writer) {
     const archive = await writer.getArchive(filled.entryId);
@@ -224,9 +464,44 @@ async function markFilledHolderGrownInNomad(filled, writer, physicalHolder) {
         throw new Error('Filled Holder archive is published/read-only.');
     }
 
-    const reserved = new Set(['empty', 'ungrown', 'filled', 'grown']);
+    const reserved = new Set(HOLDER_STATE_TAGS);
     const existing = Array.isArray(before.data.tags)
         ? before.data.tags : [];
+
+    if (existing.includes('cancelled')) {
+        throw new Error(
+            'Cancelled holder loading cannot be used for growth.'
+        );
+    }
+
+    if ((await getCapabilities()).empty_event) {
+        // The native Experiment normalizer owns loading tags.
+        for (let attempt = 0; attempt < 30; attempt++) {
+            const after = await writer.getArchive(filled.entryId);
+            const tags = after.data.tags || [];
+
+            if (
+                after.data.m_def ===
+                    'pdi_nomad_plugin.mbe.instrument.FilledSubstrateHolderPDI' &&
+                entryIdFromReference(
+                    filledPhysicalReference(after.data)
+                ) === physicalHolder.entryId &&
+                after.data.lab_id === before.data.lab_id &&
+                after.data.name === before.data.name &&
+                tags.includes('grown') &&
+                !tags.includes('fresh') &&
+                !tags.includes('cancelled')
+            ) {
+                return;
+            }
+
+            await eventWait(1000);
+        }
+
+        throw new Error(
+            'Native Growth event exists, but loading tags are not verified.'
+        );
+    }
 
     const target = [
         ...new Set([
@@ -312,6 +587,36 @@ async function setPhysicalHolderWorkflowStatus(holder, nextStatus, writer) {
         return before;
     }
 
+    if ((await getCapabilities()).empty_event) {
+        if (nextStatus === 'empty') {
+            throw new Error(
+                'Use the native Empty event instead of editing holder tags.'
+            );
+        }
+
+        // Fill/Growth normalizers update physical holder tags.
+        // Never race against them by writing tags from the dashboard.
+        for (let attempt = 0; attempt < 30; attempt++) {
+            const after = await writer.getArchive(holder.entryId);
+
+            if (
+                after.data.m_def ===
+                    'pdi_nomad_plugin.mbe.instrument.SubstrateHolderPDI' &&
+                holderWorkflowStatus(after.data) === nextStatus
+            ) {
+                holder.archiveData = after.data;
+                holder.workflowStatus = nextStatus;
+                return after;
+            }
+
+            await eventWait(1000);
+        }
+
+        throw new Error(
+            'Native holder state is not verified. Check NOMAD processing.'
+        );
+    }
+
     if (!(allowed[currentStatus] || []).includes(nextStatus)) {
         throw new Error(
             'Invalid holder transition: ' +
@@ -333,7 +638,7 @@ async function setPhysicalHolderWorkflowStatus(holder, nextStatus, writer) {
         );
     }
 
-    const states = new Set(['empty', 'filled', 'grown', 'ungrown']);
+    const states = new Set(HOLDER_STATE_TAGS);
     const preserved = (Array.isArray(before.data.tags)
         ? before.data.tags : [])
         .filter(tag => !states.has(tag));
@@ -400,5 +705,13 @@ async function setPhysicalHolderWorkflowStatus(holder, nextStatus, writer) {
         };
     }
 
-    return {createClient};
+    return {
+        createClient,
+        holderWorkflowStatus,
+        holderLifecycleCapabilities,
+        holderLoadingAction,
+        holderReleaseVerified,
+        endHolderLoading,
+        HOLDER_STATE_TAGS
+    };
 });

@@ -1580,10 +1580,22 @@ function restoreTargetUploadSelection() {
 
 function updateEmptyHolderButton() {
     const button = document.getElementById('emptyHolderButton');
+
     if (button) {
-        button.textContent = 'Empty Holder';
+        const holder = experimentState.holder;
+        const state = holder
+            ? holderWorkflowStatus(holder.archiveData)
+            : 'unknown';
+
+        button.textContent = state === 'filled'
+            ? 'Cancel Loading'
+            : 'Empty Holder';
+
+        button.disabled = !['filled', 'grown'].includes(state);
+
         delete button.dataset.confirmEmptyId;
     }
+
     document.getElementById('cancelEmptyHolderButton')?.remove();
 }
 
@@ -2652,17 +2664,16 @@ function filledPhysicalReference(data) {
 
 
 function holderWorkflowStatus(data) {
-    const tags = Array.isArray(data && data.tags) ? data.tags : [];
-    const empty = tags.includes('empty');
-    const filled = tags.includes('filled');
-    const grown = tags.includes('grown');
-    const legacy = tags.includes('ungrown');
+    return window.NomadMbeLifecycleWrite
+        .holderWorkflowStatus(data);
+}
 
-    if (legacy || (empty && (filled || grown)) ||
-        (grown && !filled) || (!empty && !filled)) {
-        return 'unknown';
-    }
-    return empty ? 'empty' : (grown ? 'grown' : 'filled');
+function holderLifecycleClient() {
+    return window.NomadMbeLifecycleWrite.createClient({
+        fetch: fetch.bind(window),
+        nomadApiBase,
+        PdiSampleLifecycle
+    });
 }
 
 
@@ -4874,108 +4885,18 @@ function loadoutTimestamp() {
 
 async function setPhysicalHolderWorkflowStatus(nextStatus) {
     const holder = experimentState.holder;
-    if (!holder || !holder.entryId || !holder.archiveData) {
-        throw new Error('Select a physical substrate holder first.');
-    }
 
-    const allowed = {
-        unknown: ['empty', 'filled'],
-        empty: ['filled'],
-        filled: ['grown', 'empty'],
-        grown: ['empty']
-    };
-
-    const writer = newMbeWriter();
-    const before = await writer.getArchive(holder.entryId);
-
-    if (before.data.m_def !==
-        'pdi_nomad_plugin.mbe.instrument.SubstrateHolderPDI') {
-        throw new Error('Selected entry is not a physical SubstrateHolderPDI.');
-    }
-
-    if (before.metadata && before.metadata.published === true) {
-        throw new Error('Published physical holder is read-only.');
-    }
-
-    const currentStatus = holderWorkflowStatus(before.data);
-
-    if (currentStatus === nextStatus) return;
-
-    if (!(allowed[currentStatus] || []).includes(nextStatus)) {
-        throw new Error(
-            'Invalid holder transition: ' +
-            currentStatus + ' -> ' + nextStatus
+    const verified = await holderLifecycleClient()
+        .setPhysicalHolderWorkflowStatus(
+            holder,
+            nextStatus,
+            newMbeWriter()
         );
-    }
 
-    const snapshot = tags => JSON.stringify(
-        [...new Set(
-            (Array.isArray(tags) ? tags : [])
-                .filter(tag => typeof tag === 'string')
-        )].sort()
-    );
+    syncPhysicalHolderStatus(holder, verified, nextStatus);
+}
 
-    if (snapshot(before.data.tags) !==
-        snapshot(holder.archiveData.tags)) {
-        throw new Error(
-            'Physical holder tags changed in NOMAD. Reload before updating.'
-        );
-    }
-
-    const states = new Set(['empty', 'filled', 'grown', 'ungrown']);
-    const preserved = (Array.isArray(before.data.tags)
-        ? before.data.tags : [])
-        .filter(tag => !states.has(tag));
-
-    const workflowTags = nextStatus === 'empty'
-        ? ['empty']
-        : nextStatus === 'grown'
-            ? ['filled', 'grown']
-            : ['filled'];
-
-    const nextTags = [...new Set([...preserved, ...workflowTags])];
-
-    const response = await fetch(
-        nomadApiBase() + '/entries/' +
-        encodeURIComponent(holder.entryId) + '/edit',
-        {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-                changes: [{
-                    path: 'data/tags',
-                    action: 'upsert',
-                    new_value: nextTags
-                }]
-            })
-        }
-    );
-
-    if (!response.ok) {
-        throw new Error(
-            'Physical holder tag update failed: HTTP ' +
-            response.status
-        );
-    }
-
-    // Verify the persisted status, not just the HTTP response.
-    let verified = null;
-    for (let attempt = 0; attempt < 10; attempt++) {
-        const after = await writer.getArchive(holder.entryId);
-        if (snapshot(after.data.tags) === snapshot(nextTags)) {
-            verified = after;
-            break;
-        }
-        await new Promise(resolve => setTimeout(resolve, 500));
-    }
-
-    if (!verified) {
-        throw new Error(
-            'Tag update was accepted but could not be verified. ' +
-            'Reload NOMAD before retrying.'
-        );
-    }
-
+function syncPhysicalHolderStatus(holder, verified, nextStatus) {
     holder.archiveData = verified.data;
     holder.workflowStatus = nextStatus;
 
@@ -5205,7 +5126,7 @@ async function saveFilledHolderToNomadImpl() {
 
         // Filled Holder retains the physical holder identity.
         // Workflow status is stored exclusively in the existing tags.
-        const reservedTags = new Set(['empty', 'ungrown', 'filled', 'grown']);
+        const reservedTags = new Set(window.NomadMbeLifecycleWrite.HOLDER_STATE_TAGS);
         data.tags = [
             ...new Set([
                 ...(Array.isArray(data.tags) ? data.tags : [])
@@ -5458,80 +5379,12 @@ async function preserveProcessingHistory(records, writer) {
 
 
 async function markFilledHolderGrownInNomad(filled, writer) {
-    if (!filled || !filled.entryId || !experimentState.holder) {
-        throw new Error('Missing filled or physical holder reference.');
-    }
-
-    const before = await writer.getArchive(filled.entryId);
-    if (before.data.m_def !==
-        'pdi_nomad_plugin.mbe.instrument.FilledSubstrateHolderPDI') {
-        throw new Error('Unexpected Filled Holder schema.');
-    }
-
-    if (entryIdFromReference(filledPhysicalReference(before.data)) !==
-        experimentState.holder.entryId) {
-        throw new Error('Filled Holder physical reference mismatch.');
-    }
-
-    if (before.metadata && before.metadata.published === true) {
-        throw new Error('Filled Holder archive is published/read-only.');
-    }
-
-    const reserved = new Set(['empty', 'ungrown', 'filled', 'grown']);
-    const existing = Array.isArray(before.data.tags)
-        ? before.data.tags : [];
-
-    const target = [
-        ...new Set([
-            ...existing.filter(t => !reserved.has(t)),
-            'filled',
-            'grown'
-        ])
-    ];
-
-    const normalized = tags => JSON.stringify([...tags].sort());
-
-    if (normalized(existing) === normalized(target)) return;
-
-    const response = await fetch(
-        nomadApiBase() + '/entries/' +
-        encodeURIComponent(filled.entryId) + '/edit',
-        {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-                changes: [{
-                    path: 'data/tags',
-                    action: 'upsert',
-                    new_value: target
-                }]
-            })
-        }
-    );
-
-    if (!response.ok) {
-        throw new Error(
-            'Filled Holder tag update failed: HTTP ' + response.status
+    return holderLifecycleClient()
+        .markFilledHolderGrownInNomad(
+            filled,
+            writer,
+            experimentState.holder
         );
-    }
-
-    for (let attempt = 0; attempt < 10; attempt++) {
-        const after = await writer.getArchive(filled.entryId);
-        const tags = Array.isArray(after.data.tags)
-            ? after.data.tags : [];
-
-        if (normalized(tags) === normalized(target) &&
-            after.data.lab_id === before.data.lab_id &&
-            after.data.name === before.data.name) {
-            return;
-        }
-
-        await new Promise(resolve => setTimeout(resolve, 500));
-    }
-
-    throw new Error(
-        'Filled Holder tags not verified. Inspect NOMAD before retrying.'
-    );
 }
 
 
@@ -5678,60 +5531,172 @@ async function emptyCurrentHolderImpl() {
         return;
     }
 
-    // Do not use window.confirm inside the NOMAD dashboard iframe.
-    // Sandboxed iframes may suppress native modal dialogs.
-    if (button && button.dataset.confirmEmptyId !== holder.entryId) {
-        button.dataset.confirmEmptyId = holder.entryId;
-        button.textContent = 'Confirm Empty Holder';
+    const state = holderWorkflowStatus(holder.archiveData);
+
+    if (!['filled', 'grown'].includes(state)) {
+        if (status) status.textContent = 'No active verified loading.';
+        return;
+    }
+
+    const action = state === 'filled' ? 'cancel' : 'empty';
+    const label = action === 'cancel' ? 'Cancel Loading' : 'Empty Holder';
+
+    const loadingId =
+        holder.filledHolder?.entryId ||
+        holderCatalogState?.currentByPhysical?.get(holder.entryId)?.entry_id;
+
+    if (!loadingId) {
+        if (status) status.textContent =
+            'Current loading could not be identified. Reload NOMAD.';
+        return;
+    }
+
+    // Confirmation belongs to an exact holder/loading combination.
+    const token = holder.entryId + ':' + loadingId + ':' + action;
+
+    if (button && button.dataset.confirmEmptyId !== token) {
+        document.getElementById('cancelEmptyHolderButton')?.remove();
+
+        button.dataset.confirmEmptyId = token;
+        button.textContent = 'Confirm ' + label;
 
         const cancel = document.createElement('button');
         cancel.id = 'cancelEmptyHolderButton';
         cancel.type = 'button';
         cancel.className = 'secondary';
-        cancel.textContent = 'Cancel';
+        cancel.textContent = 'Back';
 
-        cancel.addEventListener('click', function() {
-            delete button.dataset.confirmEmptyId;
-            button.textContent = 'Empty Holder';
-            cancel.remove();
-            if (status) {
-                status.textContent = 'Empty Holder cancelled.';
-            }
+        cancel.addEventListener('click', () => {
+            updateEmptyHolderButton();
+            if (status) status.textContent = 'No changes saved.';
         });
 
         button.insertAdjacentElement('afterend', cancel);
 
         if (status) {
             status.textContent =
-                'Confirm that all samples have been physically removed from ' +
-                holder.id + '. Click Confirm Empty Holder to update NOMAD.';
-            status.scrollIntoView({block: 'center'});
+                'Confirm that all samples were physically removed from ' +
+                holder.id + '. Historical loading references are retained.';
         }
+
         return;
     }
 
-    if (button) {
-        delete button.dataset.confirmEmptyId;
-        button.textContent = 'Empty Holder';
-    }
-    document.getElementById('cancelEmptyHolderButton')?.remove();
-
     if (button) button.disabled = true;
 
+    document.getElementById('cancelEmptyHolderButton')?.remove();
+
     try {
-        if (status) status.textContent =
-            'Updating physical holder status in NOMAD...';
+        const lifecycle = window.NomadMbeLifecycleWrite;
+        const capabilities = await lifecycle.holderLifecycleCapabilities(
+            fetch.bind(window),
+            nomadApiBase()
+        );
 
-        // Must succeed and be verified before local assignments are cleared.
-        await setPhysicalHolderWorkflowStatus('empty');
+        if (!capabilities.empty_event) {
+            throw new Error(
+                'Native Fill/Empty schemas are not installed yet. ' +
+                'No holder or substrate data was changed.'
+            );
+        }
 
-        const physicalPositions =
-            Array.isArray(holder.archiveData.positions)
-                ? holder.archiveData.positions : [];
+        if (status) status.textContent = 'Checking active holder loading...';
+
+        const catalog = await loadHolderCatalogV2();
+
+        const freshHolder = catalog.holders.find(
+            entry => entry.entry_id === holder.entryId
+        );
+
+        const loading = catalog.currentByPhysical.get(holder.entryId);
+
+        if (!freshHolder || !loading || loading.entry_id !== loadingId) {
+            throw new Error(
+                'Holder loading changed. Reload before continuing.'
+            );
+        }
+
+        const writer = newMbeWriter();
+        const api = window.NomadMbeWriter;
+
+        const loadingRef = api.ref(
+            loading.upload_id, loading.entry_id
+        );
+
+        const physicalRef = api.ref(
+            freshHolder.upload_id, freshHolder.entry_id
+        );
+
+        async function findEmptyEvents(reference) {
+            const expected = api.refIdentity(reference);
+
+            const entries = await queryEntriesBySchema(
+                'pdi_nomad_plugin.mbe.processes.EmptySubstrateHolderPDI',
+                500,
+                [
+                    'entry_id',
+                    'upload_id',
+                    'data.m_def',
+                    'data.filled_substrate_holder'
+                ]
+            );
+
+            return entries.filter(entry => {
+                const actual = api.refIdentity(
+                    entry.data?.filled_substrate_holder
+                );
+
+                return actual &&
+                    actual.entryId === expected.entryId &&
+                    actual.uploadId === expected.uploadId;
+            }).map(entry => entry.entry_id);
+        }
+
+        if (status) status.textContent = 'Saving native Empty event...';
+
+        const result = await lifecycle.endHolderLoading({
+            writer,
+            physicalRef,
+            loadingRef,
+            action,
+            findEmptyEvents,
+            timestamp: new Date().toISOString()
+        });
+
+        // Reload authoritative occupancy before releasing local assignments.
+        const refreshed = await loadHolderCatalogV2();
+
+        const confirmed = refreshed.holders.find(
+            entry => entry.entry_id === holder.entryId
+        );
+
+        const latest = refreshed.currentByPhysical.get(holder.entryId);
+
+        if (
+            !confirmed ||
+            holderWorkflowStatus(confirmed.data) !== 'empty' ||
+            !latest ||
+            latest.entry_id !== loadingId
+        ) {
+            throw new Error(
+                'Empty event saved, but holder catalog is not verified. ' +
+                'Reload NOMAD before continuing.'
+            );
+        }
+
+        if (experimentState.holder?.entryId !== holder.entryId) {
+            throw new Error(
+                'Empty event saved. Holder selection changed; reload.'
+            );
+        }
+
+        syncPhysicalHolderStatus(holder, result.physical, 'empty');
+
+        const physicalPositions = holder.archiveData.positions || [];
 
         experimentState.positions = {};
 
-        physicalPositions.forEach(function(position) {
+        physicalPositions.forEach(position => {
             if (position.name) {
                 experimentState.positions[position.name] =
                     makePositionState(position);
@@ -5742,27 +5707,33 @@ async function emptyCurrentHolderImpl() {
         experimentState.currentFilledDirty = true;
         experimentState.savedFilledHolder = null;
 
-        // Only local active occupancy is cleared.
-        // Historical NOMAD archives remain unchanged.
         renderHolder();
         renderTreatmentHistory();
         updateStatePreview();
 
         if (status) {
-            status.textContent =
-                'Physical holder confirmed EMPTY in NOMAD. ' +
-                'Local assignments cleared. Historical archives preserved.';
+            status.textContent = action === 'cancel'
+                ? 'Loading cancelled. Holder empty. Substrates released.'
+                : 'Holder emptied. Growth history preserved.';
+        }
+
+        try {
+            await refreshSubstrateData();
+        } catch (error) {
+            console.error('Holder emptied; catalog refresh pending', error);
+
+            if (status) status.textContent +=
+                ' Sample catalog refresh pending. Reload NOMAD.';
         }
 
     } catch (error) {
         console.error(error);
-        if (status) {
-            status.textContent =
-                'Empty Holder failed: ' + error.message +
-                '. Local assignments were not cleared.';
-        }
+
+        if (status) status.textContent =
+            label + ': ' + error.message;
+
     } finally {
-        if (button) button.disabled = false;
+        updateEmptyHolderButton();
     }
 }
 
