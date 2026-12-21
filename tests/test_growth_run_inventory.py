@@ -5,7 +5,18 @@ import types
 
 import pytest
 
-from pdi_nomad_plugin.mbe import growth_run_reservation as grr
+try:
+    import pymongo.errors  # noqa: F401
+except ImportError:  # CI installs nomad-lab without pymongo
+    _errors = types.ModuleType('pymongo.errors')
+    _errors.DuplicateKeyError = type('DuplicateKeyError', (Exception,), {})
+    _pymongo = types.ModuleType('pymongo')
+    _pymongo.ReturnDocument = types.SimpleNamespace(AFTER=True)
+    _pymongo.errors = _errors
+    sys.modules['pymongo'] = _pymongo
+    sys.modules['pymongo.errors'] = _errors
+
+from pdi_nomad_plugin.mbe import growth_run_reservation as grr  # noqa: E402
 
 
 class _Pagination:
