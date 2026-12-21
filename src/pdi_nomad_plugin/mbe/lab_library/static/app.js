@@ -300,7 +300,7 @@ function assertUniqueGeneratedId(id) {
 
     if (collision) {
         throw new Error(
-            'ID ' + id + ' already exists. Change the structured fields before saving.'
+            'ID ' + id + ' already exists. Choose another ID before saving.'
         );
     }
 }
@@ -1122,8 +1122,43 @@ function attachSizeToggle(selectId, wrapId) {
 }
 
 function inferHolderSizeMm(data) {
-    const positions = Array.isArray(data.positions) ? data.positions : [];
-    const match = String(data.lab_id || '').match(/^[HM]\d+_(\d+(?:\.\d+)?)$/);
+    const positions = Array.isArray(data.positions)
+        ? data.positions : [];
+
+    const sizes = positions.map(function(position) {
+        const width = geometryNumber(
+            position.slot_geometry?.width
+        );
+
+        const length = geometryNumber(
+            position.slot_geometry?.length
+        );
+
+        if (
+            Number.isFinite(width) && width > 0 &&
+            Number.isFinite(length) && length > 0 &&
+            Math.abs(width - length) < 1e-8
+        ) {
+            return width * 1000;
+        }
+
+        return null;
+    }).filter(value => value !== null);
+
+    if (
+        sizes.length &&
+        sizes.every(value =>
+            Math.abs(value - sizes[0]) < 0.0001
+        )
+    ) {
+        return sizes[0];
+    }
+
+    // Legacy fallback for old conventional holder IDs.
+    const match = String(data.lab_id || '').match(
+        /^[HM]\d+_(\d+(?:\.\d+)?)$/
+    );
+
     return match ? Number(match[1]) : null;
 }
 
@@ -1195,7 +1230,60 @@ function annealingInstrumentCode(value) {
     return codes[String(value || '')] || 'INST';
 }
 
+function canOverrideLibraryId() {
+    return editorMode !== 'edit' &&
+        ['holder', 'insert'].includes(currentType);
+}
+
+function validateLibraryId(value) {
+    const id = String(value || '').trim();
+
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(id)) {
+        throw new Error(
+            'Enter a valid ID using letters, numbers, underscores, dots or hyphens.'
+        );
+    }
+
+    return id;
+}
+
+function insertFamilyCode(value, custom) {
+    if (value !== 'CUSTOM') return value;
+
+    const family = String(custom || '')
+        .trim().toUpperCase() || 'OTHER';
+
+    if (!/^[A-Z][A-Z0-9]*$/.test(family)) {
+        throw new Error(
+            'Family code must start with a letter and contain only letters and numbers.'
+        );
+    }
+
+    return family;
+}
+
 function generatedId() {
+    if (
+        ['holder', 'insert'].includes(currentType) &&
+        editorMode === 'edit' &&
+        editorItem?.data?.lab_id
+    ) {
+        return editorItem.data.lab_id;
+    }
+
+    if (
+        canOverrideLibraryId() &&
+        document.getElementById('overrideIdEnabled')?.checked
+    ) {
+        return validateLibraryId(
+            document.getElementById('overrideIdValue').value
+        );
+    }
+
+    return automaticGeneratedId();
+}
+
+function automaticGeneratedId() {
     if (
         currentType === 'processing_recipe' &&
         currentSubtype === 'cleaning'
@@ -1306,12 +1394,10 @@ function generatedId() {
             return editorItem.data.lab_id;
         }
 
-        let family = document.getElementById('insertFamily').value;
-        if (family === 'CUSTOM') {
-            family = document.getElementById('insertFamilyCustom')
-                .value.trim().toUpperCase();
-            if (!/^[A-Z][A-Z0-9]*$/.test(family)) return 'INVALID_FAMILY';
-        }
+        const family = insertFamilyCode(
+            document.getElementById('insertFamily').value,
+            document.getElementById('insertFamilyCustom').value
+        );
 
         const number = Number(document.getElementById('insertNumber').value);
         if (!Number.isInteger(number) || number < 1 || number > 999) {
@@ -1636,6 +1722,23 @@ function generatedAnnealingRecipeId() {
 
 function updateGeneratedId() {
     const display = document.getElementById('generatedIdValue');
+
+    const manual = canOverrideLibraryId() &&
+        document.getElementById('overrideIdEnabled')?.checked;
+
+    document.getElementById('generatedIdLabel').textContent =
+        manual ? 'Final ID' : 'Generated ID';
+
+    const suggestion = document.getElementById('overrideIdSuggestion');
+
+    if (manual) {
+        try {
+            suggestion.textContent =
+                'Suggested ID: ' + automaticGeneratedId();
+        } catch (error) {
+            suggestion.textContent = '';
+        }
+    }
 
     try {
         const id = generatedId();
@@ -4042,13 +4145,17 @@ function populateEditor(data) {
     if (currentType === 'holder') {
         document.getElementById('holderFields').classList.remove('hidden');
         const parsed = parseHolderId(data.lab_id);
-        document.getElementById('holderMaterial').value = parsed ? parsed.material : 'H';
+        const materialPrefix = String(data.lab_id || '')
+            .match(/^([HM])(?:[_-]|[0-9]|$)/i)?.[1]?.toUpperCase();
+
+        document.getElementById('holderMaterial').value =
+            parsed?.material || materialPrefix || 'H';
         document.getElementById('holderNumber').value = parsed ? parsed.number : 1;
         const thickness = geometryNumber(data.thickness);
         document.getElementById('holderThickness').value =
             Number.isFinite(thickness) && thickness > 0
                 ? String(thickness * 1000) : '1';
-        const size = parsed ? parsed.size : (inferHolderSizeMm(data) || 10);
+        const size = inferHolderSizeMm(data) || 10;
         setSizeSelect('holderSize','holderCustomSizeWrap','holderCustomSize',size);
 
         clearHolderPositions();
@@ -4091,10 +4198,27 @@ function populateEditor(data) {
     if (currentType === 'insert') {
         document.getElementById('insertFields').classList.remove('hidden');
         const parsed = parseInsertId(data.lab_id);
-        const knownFamily = parsed && ['XPS','MBE'].includes(parsed.family) ? parsed.family : null;
-        document.getElementById('insertFamily').value = knownFamily || (parsed ? 'CUSTOM' : 'XPS');
-        document.getElementById('insertFamilyCustomWrap').classList.toggle('hidden', Boolean(knownFamily) || !parsed);
-        document.getElementById('insertFamilyCustom').value = parsed && !knownFamily ? parsed.family : '';
+        const id = String(data.lab_id || '');
+
+        const prefix = id.match(
+            /^(XPS|MBE|PBN)(?=[0-9_-]|$)/i
+        )?.[1]?.toUpperCase();
+
+        const family = parsed?.family || prefix || null;
+
+        const knownFamily = ['XPS','MBE','PBN'].includes(family)
+            ? family : null;
+
+        const custom = !knownFamily && Boolean(id);
+
+        document.getElementById('insertFamily').value =
+            knownFamily || (custom ? 'CUSTOM' : 'XPS');
+
+        document.getElementById('insertFamilyCustomWrap')
+            .classList.toggle('hidden', !custom);
+
+        document.getElementById('insertFamilyCustom').value =
+            custom ? (family || 'OTHER') : '';
         document.getElementById('insertNumber').value = parsed ? parsed.number : 1;
 
         const outer = geometryXY(data.outer_geometry);
@@ -4135,6 +4259,14 @@ async function openEditor(mode, item) {
 
     editorMode = mode;
     editorItem = item || null;
+
+    document.getElementById('overrideIdControls')
+        .classList.toggle('hidden', !canOverrideLibraryId());
+
+    document.getElementById('overrideIdEnabled').checked = false;
+    document.getElementById('overrideIdValue').value = '';
+    document.getElementById('overrideIdField')
+        .classList.add('hidden');
     document.getElementById('viewPanel').classList.add('hidden');
     document.getElementById('editorForm').classList.remove('hidden');
     document.getElementById('editorStatus').textContent = '';
@@ -4162,7 +4294,9 @@ async function openEditor(mode, item) {
     document.getElementById('generatedIdHint').textContent =
         mode === 'edit'
             ? 'Existing ID is preserved while editing.'
-            : 'The ID is generated from the structured fields and cannot be typed freely.';
+            : canOverrideLibraryId()
+                ? 'Use the suggested ID or override it.'
+                : 'The ID is generated from the structured fields.';
 
     document.getElementById('saveEditorButton').disabled = false;
     openModal();
@@ -5018,6 +5152,33 @@ function populateStaticControls() {
     attachSizeToggle('insertOuterSize','insertOuterCustomWrap');
     attachSizeToggle('insertInnerSize','insertInnerCustomWrap');
 
+    const override = document.getElementById('overrideIdEnabled');
+    const customId = document.getElementById('overrideIdValue');
+
+    override.addEventListener('change', function() {
+        document.getElementById('overrideIdField')
+            .classList.toggle('hidden', !override.checked);
+
+        if (override.checked && !customId.value.trim()) {
+            try {
+                customId.value = validateLibraryId(
+                    automaticGeneratedId()
+                );
+            } catch (error) {
+                customId.value = '';
+            }
+        }
+
+        updateGeneratedId();
+
+        if (override.checked) {
+            customId.focus();
+            customId.select();
+        }
+    });
+
+    customId.addEventListener('input', updateGeneratedId);
+
     ['holderMaterial','holderNumber','insertNumber','insertFamily'].forEach(function(id) {
         document.getElementById(id).addEventListener('input', function() {
             if (id === 'insertFamily') {
@@ -5025,6 +5186,17 @@ function populateStaticControls() {
                     'hidden',
                     document.getElementById('insertFamily').value !== 'CUSTOM'
                 );
+
+                const custom = document.getElementById(
+                    'insertFamilyCustom'
+                );
+
+                if (
+                    document.getElementById('insertFamily').value === 'CUSTOM' &&
+                    !custom.value.trim()
+                ) {
+                    custom.value = 'OTHER';
+                }
             }
             updateGeneratedId();
         });
