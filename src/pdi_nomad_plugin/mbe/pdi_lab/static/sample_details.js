@@ -376,10 +376,24 @@
         const links=visibleLinks.filter(x=>x.method==='RHEED'&&x.rheedResults&&
             outputs.has(x.stage)&&(item.stageIds||[]).includes(x.stage));
         if(!links.length)return;
-        const section=node('section',null,'dossier-dataset');
+        const growth=card.querySelector('.pdi-growth-channels');
+        const footer=growth?.querySelector(
+            '.pdi-growth-extra-controls'
+        );
+
+        const section=node(
+            footer?'details':'section',
+            null,footer?undefined:'dossier-dataset'
+        );
+
         section.style.minWidth='0';
-        section.append(node('h3','RHEED acquisition timeline'));
-        const status=node('p','Loading timestamps…');section.append(status);card.append(section);
+        section.append(node(
+            footer?'summary':'h3','RHEED acquisition timeline'
+        ));
+
+        const status=node('p','Loading timestamps…');
+        section.append(status);
+        (footer||card).append(section);
         const events=[],issues=[];
         const recordingIds=new Set();
         for(const link of links){
@@ -449,10 +463,57 @@
         controls.append(mode);
         const thumbToggle=node('input');thumbToggle.type='checkbox';thumbToggle.checked=true;
         const thumbLabel=node('label');thumbLabel.append(thumbToggle,node('span',' RHEED thumbnails'));
-        controls.append(thumbLabel);section.append(controls);
+        controls.append(thumbLabel);
+
+        if(footer){
+            controls.style.flexDirection='column';
+            mode.style.maxWidth='100%';
+        }
+
+        const overlayToggle=node('input');
+        overlayToggle.type='checkbox';
+        overlayToggle.checked=true;
+
+        const overlayLabel=node('label');
+        overlayLabel.append(
+            overlayToggle,node('span',' RHEED markers')
+        );
+
+        controls.prepend(overlayLabel);
+
+        const offsetInput=node('input');
+        offsetInput.type='number';
+        offsetInput.value='0';
+        offsetInput.min='-1440';
+        offsetInput.max='1440';
+        offsetInput.step='any';
+        offsetInput.style.width='75px';
+
+        const offsetLabel=node('label');
+        offsetLabel.append(
+            node('span','Offset (min)'),offsetInput
+        );
+        controls.append(offsetLabel);
+
+        const timelineToggle=node('input');
+        timelineToggle.type='checkbox';
+        timelineToggle.checked=!footer;
+
+        const timelineLabel=node('label');
+        timelineLabel.append(
+            timelineToggle,node('span',' Separate timeline plot')
+        );
+
+        controls.append(timelineLabel);
+        section.append(controls);
         section.append(node('p','Purple flags: images / unknown-duration video start. Dark-green bars: recorded video interval. Click to inspect.'));
-        const thumbArea=node('div');section.append(thumbArea);
-        const graph=node('div');graph.style.width='100%';graph.style.height='185px';section.insertBefore(graph,thumbArea);
+        const timelinePanel=node('section',null,'dossier-dataset');
+        timelinePanel.style.display=timelineToggle.checked?'':'none';
+        const graph=node('div');
+        graph.style.width='100%';
+        graph.style.height='185px';
+        timelinePanel.append(graph);
+        (footer?card:section).append(timelinePanel);
         function dataCanvas(trace,maxWidth){
             const z=trace?.z;
             if(!Array.isArray(z)||!Array.isArray(z[0])||!z[0].length)return null;
@@ -478,7 +539,7 @@
         }
         const dialog=node('dialog');
         Object.assign(dialog.style,{maxWidth:'min(94vw,1100px)',maxHeight:'90vh',overflow:'auto',padding:'16px',border:'1px solid #aaa',borderRadius:'8px'});
-        section.append(dialog);
+        card.append(dialog);
         let selection=0;
         async function openGroup(key){
             const group=byKey.get(key);if(!group)return;
@@ -631,10 +692,23 @@
                     }
                 };
                 railPaints.set(gd,paint);
+            }
+
+            const paint=railPaints.get(gd);
+
+            if(typeof gd.removeListener==='function'){
+                gd.removeListener('plotly_relayout',paint);
+                gd.removeListener('plotly_afterplot',paint);
+                gd.on('plotly_relayout',paint);
+                gd.on('plotly_afterplot',paint);
+            }else if(!st.bound){
                 gd.on('plotly_relayout',paint);
                 gd.on('plotly_afterplot',paint);
             }
-            st.a=a;railPaints.get(gd)();
+
+            st.bound=true;
+            st.a=a;
+            paint();
         }
 
         const clicked=ev=>{
@@ -644,13 +718,44 @@
         let lo=windowStart??Math.min(...groups.map(g=>g.start)),hi=windowEnd??Math.max(...groups.map(g=>g.end??g.start));
         if(hi<=lo){lo-=1000;hi+=1000;}
         const utc=RheedTimeline.localAxis(lo,hi);
-        await plotly.newPlot(graph,RheedTimeline.traces(groups.filter(g=>!g.video),utc),{
+        let standaloneTask=null;
+
+        async function renderStandalone(){
+            timelinePanel.style.display=
+                timelineToggle.checked?'':'none';
+
+            if(!timelineToggle.checked)return;
+
+            if(!standaloneTask){
+                standaloneTask=(async()=>{
+                    await plotly.newPlot(graph,RheedTimeline.traces(groups.filter(g=>!g.video),utc),{
             height:185,margin:{l:30,r:20,t:12,b:55},showlegend:false,
             xaxis:{type:'date',title:utc.label,range:[new Date(utc.lo).toISOString().slice(0,-1),new Date(utc.hi).toISOString().slice(0,-1)]},
             yaxis:{visible:false,range:[0,1],fixedrange:true}
         },{responsive:true,displaylogo:false,scrollZoom:false});
-        graph.on('plotly_click',clicked);
-        thumbnailRail(graph,utc);
+                    graph.on('plotly_click',clicked);
+                    thumbnailRail(graph,utc);
+                })().catch(error=>{
+                    standaloneTask=null;
+                    throw error;
+                });
+            }
+
+            await standaloneTask;
+
+            if(timelineToggle.checked){
+                await plotly.Plots.resize(graph);
+                thumbnailRail(graph,utc);
+            }
+        }
+
+        timelineToggle.onchange=()=>{
+            renderStandalone().catch(error=>{
+                status.textContent=error.message;
+            });
+        };
+
+        if(timelineToggle.checked)await renderStandalone();
         // Keep a keyboard-accessible event list without forcing image downloads.
         const list=node('details');list.append(node('summary','Acquisition list ('+groups.length+')'));
         for(const g of groups){
@@ -658,8 +763,81 @@
             b.style.display='block';b.onclick=()=>openGroup(g.key).catch(error=>{status.textContent=error.message;});list.append(b);
         }
         section.append(list);
+        function overlayAxis(data){
+            const a=RheedTimeline.axis(data,mode.value);
+            if(!a)return null;
+
+            const minutes=Math.max(-1440,Math.min(
+                1440,Number(offsetInput.value)||0
+            ));
+
+            if(!minutes)return a;
+
+            return {
+                ...a,
+                map:t=>{
+                    const value=a.map(t);
+                    return Number.isFinite(value)
+                        ?value+minutes*60000:value;
+                }
+            };
+        }
+
+        function decorate(model){
+            if(!overlayToggle.checked)return null;
+
+            const a=overlayAxis(model.data);
+            if(!a)return null;
+
+            root.PdiHdf5Channels.addRheedGrowthOverlay(
+                model,yaxis=>RheedTimeline.traces(
+                    groups.filter(g=>!g.video),a,yaxis
+                )
+            );
+
+            return a;
+        }
+
+        function afterDraw(gd,a){
+            if(!a){
+                const st=railStates.get(gd);
+
+                if(st){
+                    st.a=null;
+                    st.rail.style.display='none';
+
+                    if(!gd._fullLayout)st.bound=false;
+                }
+
+                if(!gd._fullLayout)
+                    gd._pdiRheedTimelineClick=false;
+
+                return;
+            }
+
+            if(typeof gd.removeListener==='function'){
+                gd.removeListener('plotly_click',clicked);
+                gd.on('plotly_click',clicked);
+            }else if(!gd._pdiRheedTimelineClick){
+                gd.on('plotly_click',clicked);
+            }
+
+            gd._pdiRheedTimelineClick=true;
+            thumbnailRail(gd,a);
+        }
+
+        if(growth){
+            growth._pdiRheedIntegration={
+                decorate,afterDraw
+            };
+        }
+
         let queue=Promise.resolve();
         function overlay(){
+            if(typeof growth?._pdiGrowthRedraw==='function'){
+                void growth._pdiGrowthRedraw();
+                return;
+            }
             queue=queue.then(async()=>{
                 if(!section.isConnected)return;
                 let count=0;
@@ -667,7 +845,8 @@
                     if(!gd.isConnected||gd._fullLayout?.xaxis?.type!=='date')continue;
                     const existing=(gd.data||[]).map((t,i)=>t.meta==='pdi-rheed'?i:-1).filter(i=>i>=0);
                     if(existing.length)await plotly.deleteTraces(gd,existing);
-                    const a=RheedTimeline.axis(gd.data||[],mode.value);
+                    const a=overlayToggle.checked
+                        ?overlayAxis(gd.data||[]):null;
                     if(!a){thumbnailRail(gd,null);continue;}
                     let n=gd._pdiRheedAxis||90;
                     if(!gd._pdiRheedAxis)while(gd.layout?.['yaxis'+n])n++;
@@ -684,7 +863,21 @@
                 controls.title=count+' growth plots annotated';
             }).catch(error=>{status.textContent+=' · Overlay: '+error.message;});
         }
-        mode.onchange=overlay;thumbToggle.onchange=()=>{ for(const paint of railPaints.values())paint(); };overlay();
+        mode.onchange=overlay;
+        overlayToggle.onchange=overlay;
+
+        offsetInput.onchange=()=>{
+            if(!offsetInput.checkValidity())
+                offsetInput.value='0';
+
+            overlay();
+        };
+
+        thumbToggle.onchange=()=>{
+            for(const paint of railPaints.values())paint();
+        };
+
+        overlay();
     }
 
     function rheedH5Rows(text){
@@ -6196,8 +6389,23 @@
 
                     if(method==='Growth'&&!item.manual){
                         try{
+                            let growthLayers=[];
+
+                            try{
+                                growthLayers=await panelData(
+                                    'layers:'+id,
+                                    ()=>loadLayers(base,id)
+                                );
+                            }catch(error){
+                                console.warn(
+                                    'Growth layer context unavailable',
+                                    error
+                                );
+                            }
+
                             const catalog=await root.PdiHdf5Channels.show(
-                                base,e,card,datasetData,plotLibrary
+                                base,e,card,datasetData,plotLibrary,
+                                {layers:growthLayers}
                             );
 
                             growthCatalogReady=Boolean(catalog?.ready);
@@ -6211,6 +6419,77 @@
                             ));
                         }
                     }
+                    if(method==='Growth'&&growthCatalogReady){
+                        const footer=card.querySelector(
+                            '.pdi-growth-extra-controls'
+                        );
+
+                        const legacyGas=(e.data.figures||[]).filter(f=>
+                            /^gas flows?$/i.test(
+                                String(f.label||'').trim()
+                            )
+                        );
+
+                        if(footer&&legacyGas.length){
+                            figures=figures.filter(f=>
+                                !legacyGas.includes(f)
+                            );
+
+                            const options=node('details');
+                            options.append(node(
+                                'summary','Cell flux / Gas flows'
+                            ));
+
+                            const box=node('input');
+                            box.type='checkbox';
+                            box.checked=false;
+
+                            const label=node('label');
+                            label.append(box,node(
+                                'span','Show archived plot'
+                            ));
+                            options.append(label);
+                            footer.append(options);
+
+                            const panel=node(
+                                'section',null,'dossier-dataset'
+                            );
+                            panel.style.display='none';
+                            card.append(panel);
+
+                            let built=false;
+
+                            box.onchange=async()=>{
+                                panel.style.display=box.checked
+                                    ?'':'none';
+
+                                if(!box.checked)return;
+
+                                try{
+                                    if(!built){
+                                        built=true;
+                                        await showFigures(
+                                            panel,legacyGas,'Growth'
+                                        );
+                                    }else{
+                                        const plotly=await plotLibrary();
+
+                                        for(const gd of panel.querySelectorAll(
+                                            '.js-plotly-plot'
+                                        )){
+                                            await plotly.Plots.resize(gd);
+                                        }
+                                    }
+                                }catch(error){
+                                    built=false;
+                                    panel.replaceChildren(node(
+                                        'p',error.message
+                                    ));
+                                }
+                            };
+                        }
+                    }
+
                     const useH5Web=
                         method==='Reflectometry'&&!figures.length;
 

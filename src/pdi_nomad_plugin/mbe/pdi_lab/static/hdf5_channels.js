@@ -308,7 +308,7 @@
             /impinging_flux$/i.test(raw))
             return 'Particle flux';
 
-        if(/flow_rate/i.test(p)||
+        if(/flow_rate/i.test(p)||/_MF_MV$/i.test(raw)||
             /sccm|slm|meter \*\* 3 \/ second/i.test(u))
             return 'Gas flow';
 
@@ -393,6 +393,15 @@
         return factors[unit.trim()]??null;
     }
 
+    function standardFlowFactor(unit){
+        const u=String(unit||'').trim().toLowerCase();
+
+        if(u==='sccm')return 1;
+        if(u==='slm')return 1000;
+
+        return null;
+    }
+
     function unitOf(channel){
         const unit=sourceUnitOf(channel);
 
@@ -405,11 +414,25 @@
         if(isPlasmaPower(channel)&&plasmaPowerFactor(unit)!==null)
             return 'W';
 
+        if(quantity(channel)==='Gas flow'&&standardFlowFactor(unit)!==null)
+            return 'sccm';
+
         return unit;
     }
 
     function plotValues(row){
         const q=quantity(row.channel);
+
+        if(q==='Gas flow'){
+            const factor=standardFlowFactor(
+                sourceUnitOf(row.channel)
+            );
+
+            if(factor!==null)
+                return row.y.map(v=>
+                    Number.isFinite(v)?v*factor:null
+                );
+        }
 
         if(isPlasmaPower(row.channel)){
             const factor=plasmaPowerFactor(
@@ -461,7 +484,7 @@
 
             const device=name.match(/^(.+?)_(Forward|Reflect|Reflected|Backward|Reverse)_MV$/i);
 
-            return (forward?'Forward power':'Reflected power')+
+            return (forward?'Forward power':'Backward power')+
                 (device?' · '+device[1]:'');
         }
 
@@ -474,6 +497,287 @@
         }
 
         return null;
+    }
+
+    function isPreferredPressure(channel){
+        const fields=[
+            channel.name,
+            channel.label,
+            channel.source,
+            channel.series?.longName
+        ];
+
+        return fields.some(value=>{
+            const normalized=String(value||'')
+                .toLowerCase()
+                .replace(/[^a-z0-9]/g,'');
+
+            return /gc(?:infi(?:con)?|atmion)/.test(normalized);
+        });
+    }
+
+    function defaultGrowthChannels(channels,cellTemperaturePaths=[]){
+        const usedCells=new Set(cellTemperaturePaths);
+
+        return channels.filter(channel=>{
+            if(!channel.series)return false;
+
+            const q=quantity(channel);
+
+            if(isPlasmaPower(channel))return true;
+
+            if(q==='Gas flow')return true;
+
+            if(q==='Shutters'){
+                const name=String(channel.name||'')
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]/g,'')
+                    .replace(/(?:shutter|sh)(?:status|mv)?$/,'');
+
+                return ![
+                    'mfc1','mfc2','ln2','ln2phase'
+                ].includes(name);
+            }
+
+            if(q==='Pressure')
+                return isPreferredPressure(channel);
+
+            if(q==='Temperature'){
+                if(channel.category==='Substrate temperature and power')
+                    return true;
+
+                if(/^(Sub|Substrate)(?:_Heater)?_PID_MV$/i.test(
+                    channel.name||''
+                ))
+                    return true;
+
+                return usedCells.has(channel.path);
+            }
+
+            return false;
+        });
+    }
+
+    const ELEMENT_SYMBOLS=new Set((
+        'H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca '+
+        'Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr '+
+        'Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba '+
+        'La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta '+
+        'W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U '+
+        'Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt '+
+        'Ds Rg Cn Nh Fl Mc Lv Ts Og'
+    ).split(' '));
+
+    function formulaElements(value){
+        const compact=String(value??'').trim()
+            .replace(/[₀-₉]/g,c=>
+                String('₀₁₂₃₄₅₆₇₈₉'.indexOf(c))
+            )
+            .replace(/\s+/g,'');
+
+        if(!compact||
+            !/^[A-Za-z0-9.()[\]{},:+\-·]+$/.test(compact))
+            return [];
+
+        const chunks=compact.match(/[A-Za-z]+/g)||[];
+
+        function parse(relaxed){
+            const result=[];
+
+            for(const chunk of chunks){
+                for(let i=0;i<chunk.length;){
+                    const c=chunk[i];
+
+                    if(/[xyz]/.test(c)){
+                        i++;
+                        continue;
+                    }
+
+                    if(!relaxed&&!/[A-Z]/.test(c))
+                        return null;
+
+                    const one=c.toUpperCase();
+                    const next=chunk[i+1];
+
+                    const two=next&&/[a-z]/.test(next)
+                        ?one+next.toLowerCase()
+                        :'';
+
+                    if(two&&ELEMENT_SYMBOLS.has(two)){
+                        result.push(two);
+                        i+=2;
+                    }else if(ELEMENT_SYMBOLS.has(one)){
+                        result.push(one);
+                        i++;
+                    }else{
+                        return null;
+                    }
+                }
+            }
+
+            return [...new Set(result)];
+        }
+
+        return parse(false)??
+            (/[0-9]/.test(compact)?parse(true):null)??
+            [];
+    }
+
+    function growthRunKey(value){
+        return String(value||'').match(
+            /(?:^|[^a-z0-9])(m\d{4,})(?=[^0-9]|$)/i
+        )?.[1]?.toLowerCase()||'';
+    }
+
+    function layerMaterialElements(entry,layers){
+        const elements=new Set();
+
+        const run=growthRunKey(entry.data?.lab_id)||
+            growthRunKey(entry.data?.name);
+
+        const matching=run?layers.filter(layer=>{
+            const data=layer.entry?.data||{};
+
+            return (
+                growthRunKey(data.lab_id)||
+                growthRunKey(layer.name)
+            )===run;
+        }):[];
+
+        const relevant=matching.length?matching:layers;
+
+        function add(value){
+            for(const symbol of formulaElements(value))
+                elements.add(symbol);
+        }
+
+        for(const layer of relevant){
+            const data=layer.entry?.data||layer.data||{};
+
+            for(const component of data.components||[]){
+                add(
+                    component.pure_substance?.molecular_formula||
+                    component.pure_substance?.name||
+                    component.name
+                );
+            }
+
+            add(layer.material);
+
+            for(const dopant of data.dopants||[])
+                add(dopant.element);
+
+            const nominal=String(data.description||'')
+                .match(/^Nominal dopant:[ \t]*(.+)$/mi)?.[1];
+
+            add(nominal);
+        }
+
+        return elements;
+    }
+
+    function primaryCellElement(value){
+        const name=String(value??'').trim();
+
+        const aliases={
+            bar:'Ba',
+            ger:'Ge',
+            indi:'In',
+            lan:'La',
+            alu:'Al'
+        };
+
+        const alias=name.match(
+            /^(bar|ger|indi|lan|alu)(?=$|[0-9]|O(?:[0-9x.]|$))/i
+        );
+
+        if(alias)return aliases[alias[1].toLowerCase()];
+
+        return formulaElements(name)
+            .find(symbol=>symbol!=='O')||null;
+    }
+
+    function mainHeaterStem(channelName){
+        const match=String(channelName||'')
+            .match(/^(.+)_PID_MV$/i);
+
+        if(!match)return null;
+
+        return match[1]
+            .replace(/(?:[_ -]?HL|[_ -]?hot[_ -]?lip)$/i,'')
+            ||null;
+    }
+
+    function layerCellTemperaturePaths(entry,layers,channels,spec){
+        const elements=layerMaterialElements(entry,layers||[]);
+        const paths=new Set();
+
+        const available=new Set(
+            channels.filter(channel=>
+                channel.series&&quantity(channel)==='Temperature'
+            ).map(channel=>channel.path)
+        );
+
+        for(const step of entry.data?.steps||[]){
+            for(const source of step.sources||[]){
+                const candidates=[
+                    source.vapor_source?.temperature?.value,
+                    source.vapor_source_hot_lip?.temperature?.value
+                ].map(value=>
+                    parseReference(value,entry.upload_id)
+                ).filter(ref=>
+                    ref&&ref.path.endsWith('/value')&&
+                    (!spec||ref.file===spec.file)
+                ).map(ref=>ref.path.slice(0,-6));
+
+                const primary=String(source.name||'').match(
+                    /primary species:\s*([^)]+)/i
+                )?.[1]?.trim();
+
+                const identity=
+                    primaryCellElement(primary)||
+                    primaryCellElement(source.epic_loop)||
+                    candidates.map(path=>
+                        primaryCellElement(
+                            mainHeaterStem(path.split('/').at(-1))
+                        )
+                    ).find(Boolean);
+
+                if(identity&&elements.has(identity)){
+                    for(const path of candidates){
+                        if(available.has(path))paths.add(path);
+                    }
+                }
+            }
+        }
+
+        // Match elemental and oxide cells, including hot lips,
+        // against the complete layer material composition.
+        for(const channel of channels){
+            if(!available.has(channel.path))continue;
+
+            const identity=primaryCellElement(
+                mainHeaterStem(channel.name)
+            );
+
+            if(identity&&elements.has(identity))
+                paths.add(channel.path);
+        }
+
+        return [...paths];
+    }
+
+    function sharedAxisUnit(rows){
+        const units=[...new Set(
+            rows.map(row=>unitOf(row.channel)||'')
+        )];
+
+        if(units.length===1)
+            return units[0]||'unit not recorded';
+
+        return units.length
+            ?'recorded units differ'
+            :'unit not recorded';
     }
 
     function physicalGroups(channels){
@@ -678,40 +982,37 @@
         const groups=new Map();
 
         const gasRows=series.filter(row=>
-            quantity(row.channel)==='Gas flow'&&
-            unitOf(row.channel)
+            quantity(row.channel)==='Gas flow'
         );
 
         const plasmaRows=series.filter(row=>
-            isPlasmaPower(row.channel)&&
-            unitOf(row.channel)==='W'
+            isPlasmaPower(row.channel)
         );
 
-        const flowUnit=gasRows.length
-            ?unitOf(gasRows[0].channel):'';
+        const flowUnit=sharedAxisUnit(gasRows);
+        const powerUnit=sharedAxisUnit(plasmaRows);
 
-        const combine=Boolean(flowUnit&&plasmaRows.length);
+        const combine=Boolean(gasRows.length&&plasmaRows.length);
 
-        const mixed=new Set(combine?[
-            ...gasRows.filter(row=>
-                unitOf(row.channel)===flowUnit
-            ),
+        const mixed=new Set([
+            ...gasRows,
             ...plasmaRows
-        ]:[]);
+        ]);
 
         for(const row of series){
             const q=quantity(row.channel);
             const u=unitOf(row.channel);
 
             if(mixed.has(row)){
-                const id='gas-plasma|'+flowUnit;
+                const id='gas-plasma';
 
                 if(!groups.has(id))
                     groups.set(id,{
-                        q:'Gas flow',
-                        u:flowUnit,
+                        q:gasRows.length?'Gas flow':'Plasma power',
+                        u:gasRows.length?flowUnit:powerUnit,
+                        powerUnit,
                         rows:[],
-                        dualAxis:true
+                        dualAxis:combine
                     });
 
                 groups.get(id).rows.push(row);
@@ -744,12 +1045,29 @@
                 :235
         );
 
-        const gapPixels=60;
+        const legendSpace=ordered.map(([,g])=>{
+            if(g.dualAxis){
+                const powers=g.rows.filter(row=>
+                    isPlasmaPower(row.channel)
+                ).length;
+
+                return 18*Math.max(
+                    powers,g.rows.length-powers
+                )+12;
+            }
+
+            return 22*Math.max(
+                1,Math.ceil(g.rows.length/3)
+            )+10;
+        });
+
+        const gaps=legendSpace.slice(1).map(h=>60+h);
+        const totalGaps=gaps.reduce((a,b)=>a+b,0);
 
         const margin={
             l:90,
             r:combine?90:25,
-            t:80,
+            t:Math.max(80,(legendSpace[0]||0)+24),
             b:55
         };
 
@@ -758,14 +1076,13 @@
         const height=Math.max(
             470,
             totalTracks+
-                gapPixels*Math.max(0,ordered.length-1)+
+                totalGaps+
                 margin.t+margin.b
         );
 
         const usable=height-margin.t-margin.b;
 
-        const trackSpace=
-            usable-gapPixels*Math.max(0,ordered.length-1);
+        const trackSpace=usable-totalGaps;
 
         const layout={
             autosize:true,
@@ -774,16 +1091,38 @@
             dragmode:'zoom',
             hovermode:'closest',
             showlegend:true,
-            legend:{
-                orientation:'h',
-                y:1.02,
-                yanchor:'bottom',
-                font:{size:10}
-            },
             uirevision:key
         };
 
         const data=[];
+
+        const colors=[
+            '#1f77b4','#ff7f0e','#2ca02c','#d62728',
+            '#9467bd','#8c564b','#e377c2','#17becf',
+            '#bcbd22','#7f7f7f','#393b79','#637939',
+            '#ad494a','#8c6d31','#843c39','#3182bd',
+            '#756bb1','#31a354','#e6550d','#636363'
+        ];
+
+        let legendCount=0;
+
+        function addPlotLegend(top,side='left',vertical=false){
+            const n=++legendCount;
+            const key=n===1?'legend':'legend'+n;
+
+            layout[key]={
+                orientation:vertical?'v':'h',
+                x:side==='right'?1:0,
+                xanchor:side==='right'?'right':'left',
+                y:top+6/usable,
+                yanchor:'bottom',
+                traceorder:'normal',
+                font:{size:10},
+                bgcolor:'rgba(255,255,255,0)'
+            };
+
+            return key;
+        }
 
         let top=1;
 
@@ -822,14 +1161,24 @@
                 domain:[bottom,top],
                 anchor:xaxis,
                 automargin:true,
+                fixedrange:true,
+                autorange:true,
                 uirevision:id,
                 ...(g.q==='Pressure'?{
                     type:'log',
-                    dtick:1,
+                    nticks:8,
                     exponentformat:'power',
                     showexponent:'all'
                 }:{})
             };
+
+            const leftLegend=addPlotLegend(
+                top,'left',Boolean(g.dualAxis)
+            );
+
+            const rightLegend=g.dualAxis
+                ?addPlotLegend(top,'right',true)
+                :null;
 
             const rightAxis=g.dualAxis
                 ?'y'+(ordered.length+1)
@@ -837,12 +1186,14 @@
 
             if(rightAxis){
                 layout['yaxis'+(ordered.length+1)]={
-                    title:'Plasma power (W)',
+                    title:'Plasma power ('+g.powerUnit+')',
                     overlaying:axis,
                     anchor:xaxis,
                     side:'right',
                     showgrid:false,
                     automargin:true,
+                    fixedrange:true,
+                    autorange:true,
                     uirevision:'plasma-'+id
                 };
             }
@@ -854,6 +1205,7 @@
                     tickvals:g.rows.map((r,j)=>j+0.35),
                     ticktext:g.rows.map(r=>r.channel.name),
                     range:[-0.15,g.rows.length],
+                    autorange:false,
                     zeroline:false
                 });
             }
@@ -865,6 +1217,8 @@
                     type:row.x.length>20000?'scattergl':'scatter',
                     mode:'lines',
                     name:gasPlasmaLabel(row.channel)||row.channel.name,
+                    legend:rightLegend&&isPlasmaPower(row.channel)
+                        ?rightLegend:leftLegend,
                     x:clock
                         ?row.x.map(v=>clockValue(row,v,clock))
                         :row.x,
@@ -876,6 +1230,7 @@
                         ?rightAxis:axis,
                     connectgaps:false,
                     line:{
+                        color:colors[j%colors.length],
                         width:1.5,
                         ...(shutter?{shape:'hv'}:{})
                     },
@@ -891,7 +1246,7 @@
                 });
             });
 
-            top=bottom-gapPixels/usable;
+            top=bottom-(gaps[i]||0)/usable;
         });
 
         return {
@@ -903,6 +1258,45 @@
                 scrollZoom:false
             }
         };
+    }
+
+    function addRheedGrowthOverlay(model,makeTraces){
+        const target=model.data.find(trace=>{
+            const axis=trace.yaxis||'y';
+            const title=model.layout[
+                'yaxis'+axis.slice(1)
+            ]?.title;
+
+            return /^Temperature/i.test(
+                typeof title==='string'?title:title?.text||''
+            );
+        });
+
+        if(!target)return model;
+
+        let n=90;
+        while(model.layout['yaxis'+n])n++;
+
+        const traces=makeTraces('y'+n);
+        if(!traces.length)return model;
+
+        model.layout['yaxis'+n]={
+            overlaying:target.yaxis||'y',
+            anchor:target.xaxis||'x',
+            range:[0,1],
+            autorange:false,
+            visible:false,
+            fixedrange:true
+        };
+
+        model.data.push(...traces.map(trace=>({
+            ...trace,
+            xaxis:target.xaxis||'x',
+            yaxis:'y'+n,
+            showlegend:false
+        })));
+
+        return model;
     }
 
     function installStyles(doc){
@@ -919,8 +1313,8 @@
                 align-items:start;
             }
             .pdi-growth-picker {
-                max-height:610px;
-                overflow-y:auto;
+                max-height:none;
+                overflow:visible;
                 padding:6px;
                 border:1px solid #ddd7e2;
                 border-radius:7px;
@@ -975,7 +1369,7 @@
                     grid-template-columns:1fr;
                 }
                 .pdi-growth-picker {
-                    max-height:230px;
+                    max-height:none;
                 }
             }
         `;
@@ -1014,7 +1408,7 @@
         setTimeout(()=>URL.revokeObjectURL(url),1000);
     }
 
-    async function show(base,entry,card,cache,plotLibrary){
+    async function show(base,entry,card,cache,plotLibrary,options={}){
         const doc=root.document;
         installStyles(doc);
 
@@ -1025,11 +1419,14 @@
             return n;
         }
 
-        const section=node('section');
+        const section=node('section',undefined,'pdi-growth-channels');
         const status=node('p','Loading HDF5 channel list…');
         const toolbar=node('div',undefined,'pdi-growth-plot-toolbar');
         const layout=node('div',undefined,'pdi-growth-layout');
         const picker=node('div',undefined,'pdi-growth-picker');
+        const extraControls=node(
+            'div',undefined,'pdi-growth-extra-controls'
+        );
         const right=node('div',undefined,'pdi-growth-plot');
 
         status.setAttribute('role','status');
@@ -1057,7 +1454,7 @@
 
             if(oldPlot&&root.Plotly)root.Plotly.purge(oldPlot);
 
-            picker.replaceChildren();
+            picker.replaceChildren(extraControls);
             right.replaceChildren();
             toolbar.replaceChildren();
 
@@ -1097,7 +1494,22 @@
                 };
                 const selected=new Map();
 
-                const plot=node('div');
+                const cellTemperaturePaths=
+                    options.cellTemperaturePaths||
+                    layerCellTemperaturePaths(
+                        entry,options.layers||[],channels,spec
+                    );
+
+                const defaults=new Set(
+                    defaultGrowthChannels(
+                        channels,
+                        cellTemperaturePaths
+                    ).map(channel=>channel.path)
+                );
+
+                const plot=node(
+                    'div',undefined,'pdi-growth-primary-plot'
+                );
                 oldPlot=plot;
 
                 const notice=node('p','Select channels on the left.');
@@ -1133,6 +1545,7 @@
                     if(!rows.length){
                         displayed=[];
                         if(root.Plotly)root.Plotly.purge(plot);
+                        section._pdiRheedIntegration?.afterDraw(plot,null);
                         notice.textContent='Select channels on the left.';
                         return;
                     }
@@ -1165,6 +1578,7 @@
 
                         if(!valid.length){
                             if(root.Plotly)root.Plotly.purge(plot);
+                            section._pdiRheedIntegration?.afterDraw(plot,null);
                             displayed=[];
                             throw Error(errors.join('; '));
                         }
@@ -1179,12 +1593,27 @@
                             valid,spec.uploadId+':'+spec.file,clock
                         );
 
+                        const integration=section._pdiRheedIntegration;
+                        let mapping=null;
+
+                        try{
+                            mapping=integration?.decorate(model)||null;
+                        }catch(error){
+                            console.warn('RHEED overlay:',error);
+                        }
+
                         await plotly.react(
                             plot,model.data,model.layout,model.config
                         );
 
                         if(current!==drawToken||
                             token!==generation)return;
+
+                        try{
+                            integration?.afterDraw(plot,mapping);
+                        }catch(error){
+                            console.warn('RHEED preview:',error);
+                        }
 
                         displayed=valid;
                         exportButton.disabled=false;
@@ -1200,6 +1629,8 @@
                     }
                 }
 
+                section._pdiGrowthRedraw=draw;
+
                 clear.onclick=()=>{
                     for(const box of checkboxes)box.checked=false;
                     selected.clear();
@@ -1210,14 +1641,48 @@
                     const details=node('details');
 
                     // Open temperature groups initially; keep others compact.
-                    details.open=group.quantity==='Temperature';
+                    details.open=group.quantity==='Temperature'||
+                        group.items.some(channel=>
+                            defaults.has(channel.path)
+                        );
 
                     details.append(node(
                         'summary',
                         heading+' ('+group.items.length+')'
                     ));
 
+                    let usedSection=details;
+                    let standbySection=details;
+
+                    if(group.quantity==='Temperature'){
+                        const count=group.items.filter(channel=>
+                            defaults.has(channel.path)
+                        ).length;
+
+                        const nested=node('div');
+                        nested.style.paddingLeft='10px';
+
+                        usedSection=node('details');
+                        usedSection.open=true;
+                        usedSection.append(node(
+                            'summary','Used cells ('+count+')'
+                        ));
+
+                        standbySection=node('details');
+                        standbySection.open=false;
+                        standbySection.append(node(
+                            'summary',
+                            'Standby cells ('+
+                            (group.items.length-count)+')'
+                        ));
+
+                        nested.append(usedSection,standbySection);
+                        details.append(nested);
+                    }
+
                     for(const channel of group.items){
+                        const parent=defaults.has(channel.path)
+                            ?usedSection:standbySection;
                         if(!channel.series){
                             const a=node('a',channel.name+' ↗');
                             a.href=viewerUrl(base,spec,channel.path);
@@ -1228,7 +1693,7 @@
                             const row=node('div');
                             row.style.padding='3px 4px';
                             row.append(a);
-                            details.append(row);
+                            parent.append(row);
                             continue;
                         }
 
@@ -1237,6 +1702,11 @@
 
                         const box=node('input');
                         box.type='checkbox';
+
+                        box.checked=defaults.has(channel.path);
+
+                        if(box.checked)
+                            selected.set(channel.path,channel);
 
                         checkboxes.push(box);
 
@@ -1261,15 +1731,17 @@
                             void draw();
                         };
 
-                        details.append(label);
+                        parent.append(label);
                     }
 
-                    picker.append(details);
+                    picker.insertBefore(details,extraControls);
                 }
 
                 status.textContent=
                     channels.length+' channels · '+
                     ((performance.now()-started)/1000).toFixed(2)+' s';
+
+                if(selected.size)void draw();
 
                 return {ready:true,spec,channels};
 
@@ -1300,6 +1772,10 @@
 
         const channels=catalog.channels||[];
 
+        const hasQuantity=q=>channels.some(c=>
+            c.series&&quantity(c)===q
+        );
+
         function covered(predicate){
             const expected=references(entry).filter(predicate);
 
@@ -1319,25 +1795,25 @@
         return figures.filter(figure=>{
             const label=String(figure.label||'').trim();
 
-            if(/^temperature$/i.test(label))
-                return !covered(r=>/temperature/i.test(r.property));
+            if(/^temperatures?$/i.test(label))
+                return !hasQuantity('Temperature')&&
+                    !covered(r=>/temperature/i.test(r.property));
 
+            // Keep this archived figure for the optional menu.
             if(/^gas flows?$/i.test(label))
-                return !covered(r=>
-                    r.category==='Gas flows'||
-                    r.category==='Cell particle fluxes'
-                );
+                return true;
 
             if(/^shutters?$/i.test(label))
-                return !allShuttersAvailable;
+                return !hasQuantity('Shutters')&&
+                    !allShuttersAvailable;
 
             if(/^(laser )?reflectometry$/i.test(label))
                 return !covered(r=>
                     /reflectance|intensity/i.test(r.property)
                 );
 
-            if(/^(pressure|vacuum|bep)$/i.test(label))
-                return !covered(r=>
+            if(/^(pressures?|vacuum|bep)$/i.test(label))
+                return !hasQuantity('Pressure')&&!covered(r=>
                     /pressure|bep/i.test(r.property)
                 );
 
@@ -1346,8 +1822,8 @@
     }
 
     return {
-        parseReference,references,files,
+        parseReference,references,files,addRheedGrowthOverlay,
         rawCategory,semanticCategory,
-        buildCatalog,grouped,quantity,physicalGroups,plotModel,archiveShutters,remainingFigures,show
+        buildCatalog,grouped,quantity,physicalGroups,defaultGrowthChannels,layerCellTemperaturePaths,plotModel,archiveShutters,remainingFigures,show
     };
 });
