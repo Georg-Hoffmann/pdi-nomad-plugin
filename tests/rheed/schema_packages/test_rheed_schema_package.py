@@ -1,6 +1,6 @@
 import csv
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from zoneinfo import ZoneInfo
@@ -305,13 +305,17 @@ def test_schema_extraction_normalization(tmp_path):
     assert scan.sample.sample_id == 'scan_B'
     assert scan.substrate_holder.position_measured == 'B'
     assert image.images == 'crystal_image.tif'
-    assert image.datetime == datetime(2042, 5, 6, 5, 8, 10, 456000, tzinfo=UTC)
+    assert image.datetime == datetime(2042, 5, 6, 5, 8, 10, 456000, tzinfo=timezone.utc)
     assert video.measurement_settings.e_gun_FUG.electron_energy_keV == 21.75  # noqa: PLR2004
     assert len(scan.point_scans) == 1
     point_scan = scan.point_scans[0]
     assert point_scan.source_file == 'sweep.asc'
-    assert point_scan.start_time == datetime(2042, 5, 6, 5, 8, 9, 500000, tzinfo=UTC)
-    assert point_scan.end_time == datetime(2042, 5, 6, 5, 8, 10, 500000, tzinfo=UTC)
+    assert point_scan.start_time == datetime(
+        2042, 5, 6, 5, 8, 9, 500000, tzinfo=timezone.utc
+    )
+    assert point_scan.end_time == datetime(
+        2042, 5, 6, 5, 8, 10, 500000, tzinfo=timezone.utc
+    )
     assert [sensor.sensor_name for sensor in point_scan.sensors.sensors] == [
         'Sensor A',
         'Sensor B',
@@ -481,7 +485,9 @@ def test_explicit_asc_and_csv_point_scans_use_metadata_and_rotation_precedence(
 
     assert asc_result.sample.sample_id == 'explicit_asc_A'
     assert asc_result.notes == 'invented explicit ASC metadata'
-    assert asc_result.datetime == datetime(2042, 5, 6, 5, 8, 12, 250000, tzinfo=UTC)
+    assert asc_result.datetime == datetime(
+        2042, 5, 6, 5, 8, 12, 250000, tzinfo=timezone.utc
+    )
     assert asc_result.substrate_holder.rotation_angle_alpha_deg == 0
     assert len(asc_result.point_scans) == 1
     assert len(asc_result.point_scans[0].sensors.sensors) == 2  # noqa: PLR2004
@@ -489,7 +495,9 @@ def test_explicit_asc_and_csv_point_scans_use_metadata_and_rotation_precedence(
 
     assert csv_result.sample.sample_id == 'explicit_csv_B'
     assert csv_result.notes == 'invented explicit CSV metadata'
-    assert csv_result.datetime == datetime(2042, 5, 6, 5, 8, 11, 500000, tzinfo=UTC)
+    assert csv_result.datetime == datetime(
+        2042, 5, 6, 5, 8, 11, 500000, tzinfo=timezone.utc
+    )
     assert csv_result.substrate_holder.rotation_angle_alpha_deg == 13.25  # noqa: PLR2004
     assert len(csv_result.point_scans) == 1
     assert len(csv_result.point_scans[0].sensors.sensors) == 2  # noqa: PLR2004
@@ -826,12 +834,12 @@ def test_interprets_csv_source_times_as_berlin_wall_clock_times(tmp_path):
     berlin = ZoneInfo('Europe/Berlin')
 
     assert parsed.iloc[0] == datetime(2042, 1, 15, 15, 33, 45, 678000, tzinfo=berlin)
-    assert parsed.iloc[0].astimezone(UTC) == datetime(
-        2042, 1, 15, 14, 33, 45, 678000, tzinfo=UTC
+    assert parsed.iloc[0].astimezone(timezone.utc) == datetime(
+        2042, 1, 15, 14, 33, 45, 678000, tzinfo=timezone.utc
     )
     assert parsed.iloc[1] == datetime(2042, 7, 15, 15, 33, 45, 678000, tzinfo=berlin)
-    assert parsed.iloc[1].astimezone(UTC) == datetime(
-        2042, 7, 15, 13, 33, 45, 678000, tzinfo=UTC
+    assert parsed.iloc[1].astimezone(timezone.utc) == datetime(
+        2042, 7, 15, 13, 33, 45, 678000, tzinfo=timezone.utc
     )
 
 
@@ -1689,7 +1697,7 @@ def test_discovers_timestamped_tiff_and_pgm_files(tmp_path):
         pgm_name: 'image',
     }
     assert discovered[tiff_name].datetime == datetime(
-        2042, 5, 6, 5, 8, 12, 500000, tzinfo=UTC
+        2042, 5, 6, 5, 8, 12, 500000, tzinfo=timezone.utc
     )
     assert discovered[tiff_name].sample.sample_id == 'nova_D'
 

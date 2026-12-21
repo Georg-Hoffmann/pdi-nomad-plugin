@@ -1,7 +1,7 @@
 """Read-only metadata catalog of original growth HDF5 channels."""
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from math import isfinite
 from typing import Annotated
 from zoneinfo import ZoneInfo
@@ -102,7 +102,7 @@ def hdf_clock_start(group, time):
         if factor is None or not isfinite(elapsed):
             return None
 
-        origin = stamp.astimezone(UTC) - timedelta(seconds=elapsed * factor)
+        origin = stamp.astimezone(timezone.utc) - timedelta(seconds=elapsed * factor)
 
         return origin.isoformat()
 
