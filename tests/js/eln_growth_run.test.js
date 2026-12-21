@@ -146,3 +146,26 @@ test('Malformed search response blocks validation', async () => {
         /Invalid Growth Run search response/
     );
 });
+
+test('Missing counter shows the server message', async () => {
+    const client = nomad.client('/api/v1', async () => ({
+        ok: false,
+        status: 409,
+        json: async () => ({
+            detail: 'No Growth Run counter for m8 yet. ' +
+                'Enter the first Growth Run ID by hand once.'
+        })
+    }));
+
+    const holder = {
+        holder_ref: '../uploads/u1/archive/e1#data',
+        holder_occupancy_verified: true,
+        target_upload_id: 'u1',
+        holder_entry_id: 'e1'
+    };
+
+    await assert.rejects(
+        client.allocateGrowthRun(holder, 'm8'),
+        /No Growth Run counter for m8/
+    );
+});

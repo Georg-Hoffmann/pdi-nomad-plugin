@@ -1,5 +1,6 @@
 """Shared Growth Run ID reservation for PDI MBE dashboards."""
 
+import logging
 import re
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -9,9 +10,15 @@ from pymongo.errors import DuplicateKeyError
 
 COLLECTION_NAME = 'pdi_growth_run_reservations'
 
+logger = logging.getLogger(__name__)
+
 
 class GrowthRunConflict(Exception):
     """Growth Run ID belongs to another holder or upload."""
+
+
+class GrowthRunCounterMissing(RuntimeError):
+    """No counter yet for this machine; the first ID must be entered by hand."""
 
 
 def normalize_growth_run_id(value: str) -> str:
@@ -365,9 +372,11 @@ def collect_native_growth_run_ids():
                 found = True
 
             if not found:
-                raise RuntimeError(
-                    'Native MBE experiment without valid '
-                    'Growth Run ID. Review required.'
+                # No agreed ID format yet: an experiment without an m<digits>
+                # ID occupies no Growth Run ID, so skip it instead of failing.
+                logger.warning(
+                    'ExperimentMbePDI %s has no valid Growth Run ID, skipped.',
+                    entry_id,
                 )
 
         cursor = result.pagination.next_page_after_value
@@ -431,7 +440,11 @@ def allocate_growth_run_number(collection, machine_prefix):
     )
 
     if result is None:
-        raise RuntimeError('Growth Run counter is not initialized.')
+        raise GrowthRunCounterMissing(
+            'No Growth Run counter for '
+            + prefix
+            + ' yet. Enter the first Growth Run ID by hand once.'
+        )
 
     return format_growth_run(prefix, result['last_number'])
 
@@ -607,6 +620,9 @@ def create_growth_run_router():
                 status_code=409,
                 detail='Growth Run reservation conflict.',
             ) from None
+
+        except GrowthRunCounterMissing as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
 
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None

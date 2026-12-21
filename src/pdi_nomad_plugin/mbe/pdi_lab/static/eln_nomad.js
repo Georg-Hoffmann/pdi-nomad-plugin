@@ -1158,8 +1158,11 @@ function client(base,fetcher){
   });
 
   if(!response.ok){
-   if(response.status===409)
-    throw Error('Growth Run reservation conflict.');
+   if(response.status===409){
+    const body=await response.json().catch(()=>({}));
+    throw Error(typeof body.detail==='string'&&body.detail
+     ?body.detail:'Growth Run reservation conflict.');
+   }
 
    if(response.status===401||response.status===403)
     throw Error('Growth Run reservation not authorized.');

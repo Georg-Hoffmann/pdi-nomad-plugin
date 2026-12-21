@@ -76,6 +76,15 @@ async def mbe_nomad_write_javascript():
     )
 
 
+@app.get('/static/mbe_lifecycle_write.js')
+async def mbe_lifecycle_write_javascript():
+    return FileResponse(
+        STATIC_DIR / 'mbe_lifecycle_write.js',
+        media_type='application/javascript',
+        headers={'Cache-Control': 'no-store'},
+    )
+
+
 @app.get('/static/sample_lifecycle.js')
 async def sample_lifecycle_javascript():
     return FileResponse(
