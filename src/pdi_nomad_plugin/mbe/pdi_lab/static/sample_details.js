@@ -5542,6 +5542,65 @@
         };
     }
 
+
+    async function showAbsoluteNativeLR(endpoint,spec,target){
+        async function read(name){
+            const url=new URL(endpoint+'/data',root.location.origin);
+            url.searchParams.set('upload_id',spec.uploadId);
+            url.searchParams.set('source','raw');
+            url.searchParams.set('file',spec.file);
+            url.searchParams.set('path',spec.path+'/'+name);
+            url.searchParams.set('format','json');
+
+            const r=await root.fetch(url.href,{credentials:'same-origin'});
+            if(!r.ok)throw Error('LR data: HTTP '+r.status);
+            return r.json();
+        }
+
+        const [timestamps,values]=await Promise.all([
+            read('timestamp'),read('value')
+        ]);
+
+        if(!Array.isArray(timestamps)||!Array.isArray(values)||
+            !timestamps.length||timestamps.length!==values.length)
+            throw Error('Invalid LR timestamp/value arrays');
+
+        const x=timestamps.map(value=>{
+            const m=String(value).trim().match(
+                /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?$/
+            );
+            if(!m)throw Error('Invalid EPIC timestamp');
+            return m[1]+' '+m[2]+'.'+
+                (m[3]||'').padEnd(3,'0').slice(0,3);
+        });
+
+        if(!root.Plotly)throw Error('Plotly unavailable');
+
+        target.textContent='';
+
+        await root.Plotly.newPlot(target,[{
+            type:'scattergl',
+            mode:'lines',
+            name:'Laser reflectometry',
+            x,
+            y:values.map(v=>Number.isFinite(v)?v:null),
+            connectgaps:false,
+            line:{color:'#244d9b',width:1.5},
+            hovertemplate:'%{x|%d.%m.%Y %H:%M:%S.%L}<br>LR: %{y:.6g}<extra></extra>'
+        }],{
+            height:420,
+            autosize:true,
+            dragmode:'zoom',
+            margin:{l:70,r:20,t:20,b:80},
+            xaxis:{
+                type:'date',
+                title:'Date and time (Berlin)',
+                tickformat:'%d.%m.%Y<br>%H:%M:%S'
+            },
+            yaxis:{title:'LR intensity',fixedrange:false}
+        },{responsive:true,displaylogo:false});
+    }
+
     function showNativeLR(base,e,inline,card,node){
         const records=inline?
             (e.data.steps||[]).flatMap(
@@ -5613,7 +5672,15 @@
                 frame.style.height='520px';
                 frame.style.border='0';
 
-                card.append(frame);
+                const chart=node('div','Loading reflectometry...');
+                const raw=node('details');
+                raw.append(node('summary','Raw HDF5 viewer (elapsed seconds)'),frame);
+                card.append(chart,raw);
+
+                showAbsoluteNativeLR(endpoint,spec,chart).catch(error=>{
+                    chart.textContent='LR plot: '+error.message;
+                    raw.open=true;
+                });
                 count++;
 
             }catch(error){
@@ -6281,6 +6348,21 @@
                                         target,traces,layout,
                                         {responsive:false,displaylogo:false}
                                     );
+
+                                    target.style.filter='grayscale(1)';
+
+                                    const invert=node('button','Invert contrast');
+                                    invert.type='button';
+                                    let inverted=false;
+                                    invert.onclick=()=>{
+                                        inverted=!inverted;
+                                        target.style.filter=inverted
+                                            ?'grayscale(1) invert(1)'
+                                            :'grayscale(1)';
+                                        invert.textContent=inverted
+                                            ?'Normal contrast':'Invert contrast';
+                                    };
+                                    cell.append(invert);
 
                                     if(typeof ResizeObserver!=='undefined'){
                                         const observer=new ResizeObserver(()=>{

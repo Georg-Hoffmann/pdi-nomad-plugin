@@ -393,11 +393,15 @@
         return factors[unit.trim()]??null;
     }
 
-    function standardFlowFactor(unit){
+    function standardFlowFactor(unit,channel=null){
         const u=String(unit||'').trim().toLowerCase();
 
         if(u==='sccm')return 1;
         if(u==='slm')return 1000;
+
+        // Legacy EPIC MFC values are already recorded in sccm.
+        if(/^MFC[12]_MF_MV$/i.test(channel?.name||'') &&
+            u==='meter ** 3 / second')return 1;
 
         return null;
     }
@@ -414,7 +418,7 @@
         if(isPlasmaPower(channel)&&plasmaPowerFactor(unit)!==null)
             return 'W';
 
-        if(quantity(channel)==='Gas flow'&&standardFlowFactor(unit)!==null)
+        if(quantity(channel)==='Gas flow'&&standardFlowFactor(unit,channel)!==null)
             return 'sccm';
 
         return unit;
@@ -425,7 +429,7 @@
 
         if(q==='Gas flow'){
             const factor=standardFlowFactor(
-                sourceUnitOf(row.channel)
+                sourceUnitOf(row.channel),row.channel
             );
 
             if(factor!==null)
@@ -543,6 +547,10 @@
                 return isPreferredPressure(channel);
 
             if(q==='Temperature'){
+                if(/(?:[_ -]?HL|[_ -]?hot[_ -]?lip)_PID_MV$/i.test(
+                    channel.name||''
+                ))return false;
+
                 if(channel.category==='Substrate temperature and power')
                     return true;
 
@@ -1161,7 +1169,7 @@
                 domain:[bottom,top],
                 anchor:xaxis,
                 automargin:true,
-                fixedrange:true,
+                fixedrange:false,
                 autorange:true,
                 uirevision:id,
                 ...(g.q==='Pressure'?{
@@ -1192,7 +1200,7 @@
                     side:'right',
                     showgrid:false,
                     automargin:true,
-                    fixedrange:true,
+                    fixedrange:false,
                     autorange:true,
                     uirevision:'plasma-'+id
                 };

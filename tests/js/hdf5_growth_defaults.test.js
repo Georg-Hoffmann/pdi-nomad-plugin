@@ -109,7 +109,7 @@ test('Actual abbreviated GC pressure names are selected',()=>{
     ]);
 });
 
-test('BaSnO3 includes EPIC Bar, Sn, SnOx, hot lips and substrate',()=>{
+test('BaSnO3 defaults to base cells and substrate',()=>{
     const channels=[
         'Bar_PID_MV',
         'BarHL_PID_MV',
@@ -145,11 +145,8 @@ test('BaSnO3 includes EPIC Bar, Sn, SnOx, hot lips and substrate',()=>{
 
     assert.deepEqual(selected.map(c=>c.name),[
         'Bar_PID_MV',
-        'BarHL_PID_MV',
         'Sn_PID_MV',
         'SnOx_PID_MV',
-        'SnHL_PID_MV',
-        'SnOxHL_PID_MV',
         'Sub_PID_MV'
     ]);
 });
@@ -255,7 +252,8 @@ test('Layer stack matches EPIC aliases and oxide hot lips',()=>{
 
     assert.deepEqual(
         H.defaultGrowthChannels(channels,paths).map(c=>c.name),
-        used
+        ['Ger_PID_MV','GerO2_PID_MV','Indi_PID_MV',
+         'Lan_PID_MV','Alu_PID_MV','Sub_PID_MV']
     );
 });
 
@@ -361,7 +359,7 @@ test('Zoom synchronizes time but not physical Y-axis ranges',()=>{
 
     for(const [key,axis] of Object.entries(plot.layout)){
         if(/^yaxis[0-9]*$/.test(key))
-            assert.equal(axis.fixedrange,true);
+            assert.equal(axis.fixedrange,false);
     }
 
     assert.equal(plot.layout.yaxis2.type,'log');
@@ -444,4 +442,15 @@ test('Auxiliary shutters remain optional while growth shutters are selected',()=
         H.defaultGrowthChannels(channels).map(c=>c.name),
         ['Sn_Sh','Bar_Sh','MFC1_MF_MV','MFC2_MF_MV']
     );
+});
+
+test('Legacy EPIC MFC values keep their original sccm scale',()=>{
+    const plot=H.plotModel([{
+        channel:channel('MFC1_MF_MV','flow_rate','meter ** 3 / second'),
+        x:[0,1],
+        y:[0.32,0.29]
+    }],'legacy-mfc');
+
+    assert.deepEqual(plot.data[0].y,[0.32,0.29]);
+    assert.match(JSON.stringify(plot.layout.yaxis.title),/sccm/);
 });
