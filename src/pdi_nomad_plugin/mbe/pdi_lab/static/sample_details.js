@@ -420,13 +420,21 @@
                 if(!e)throw Error('Entry inaccessible');
                 // The MBE reference must match if present; never match siblings.
                 const linked=refId(e.data.mbe_experiment_ref);
-                if(linked!==experiment.entry_id){
+                if(linked&&linked!==experiment.entry_id){
                     issues.push('No matching explicit MBE reference for '+nameOf(e));
                     continue;
                 }
                 (e.data.results||[]).forEach((r,index)=>{
                     const stage=rheedStage(life,catalog.stages,r);
                     if(!stage||!links.some(l=>l.id===entryId&&l.stage===stage.id))return;
+                    if(!linked){
+                        const owners=new Set((life.experiments||[])
+                            .filter(x=>(x.data?.samples||[])
+                                .some(ref=>refId(ref)===stage.id))
+                            .map(x=>x.entry_id));
+                        if(owners.size!==1||
+                           !owners.has(experiment.entry_id))return;
+                    }
                     const ev=RheedTimeline.event(r,e,index);
                     if(ev)events.push(ev);
                     else issues.push('No usable timestamp: '+(r.name||index));
@@ -443,11 +451,11 @@
         }catch(error){issues.push('Growth interval unavailable: '+error.message);}
         const within=events.filter(e=>(windowStart===null||(e.end??e.start)>=windowStart)&&
             (windowEnd===null||e.start<=windowEnd));
-        const groups=RheedTimeline.groups(within);
+        const groups=RheedTimeline.groups(events);
         const byKey=new Map(groups.map(g=>[g.key,g]));
-        status.textContent=within.length+' acquisition records · '+groups.length+' time markers · '+
+        status.textContent=events.length+' acquisition records · '+groups.length+' time markers · '+
             (windowStart!==null&&windowEnd!==null?
-                (events.length-within.length)+' outside growth interval. ':
+                (events.length-within.length)+' outside growth interval, included in timeline. ':
                 'Growth interval incomplete; timeline extent is based on available timestamps. ')+
             'Local time: Europe/Berlin. Archive timestamps unchanged.';
         for(const issue of issues)section.append(node('p',issue));
@@ -603,14 +611,65 @@
                         if(!r||!r.images||RheedTimeline.absolute(r.datetime)!==ev.start)continue;
                         const stage=rheedStage(life,catalog.stages,r);
                         if(!stage||!links.some(l=>l.id===ev.entry.entry_id&&l.stage===stage.id))continue;
-                        const c=dataCanvas(r.figures?.[0]?.figure?.data?.[0],'100px');
-                        if(!c)continue;
-                        const small=node('canvas');
-                        const scale=Math.min(1,100/c.width,64/c.height);
-                        small.width=Math.max(1,Math.round(c.width*scale));
-                        small.height=Math.max(1,Math.round(c.height*scale));
-                        small.getContext('2d').drawImage(c,0,0,small.width,small.height);
-                        return small.toDataURL('image/png');
+                        const candidates=(r.figures||[])
+                            .flatMap(f=>f.figure?.data||[])
+                            .filter(t=>t.z||t.source);
+
+                        for(const trace of candidates){
+                            const t={...trace,showscale:false};
+                            const original=/(?:^|[_-])original\\.tiff?$/i
+                                .test(String(r.images||ev.name));
+
+                            if(Array.isArray(t.z?.[0])){
+                                const dy=Math.max(1,Math.ceil(t.z.length/160));
+                                const dx=Math.max(1,Math.ceil(t.z[0].length/200));
+
+                                t.z=t.z.filter((_,i)=>i%dy===0)
+                                    .map(row=>row.filter((_,i)=>i%dx===0));
+
+                                delete t.x;
+                                delete t.y;
+
+                                if(original){
+                                    t.z=t.z.map(row=>row.map(v=>
+                                        Array.isArray(v)
+                                        ?0.2126*v[0]+0.7152*v[1]+0.0722*v[2]
+                                        :v));
+                                    t.type='heatmap';
+                                    t.colorscale=[[0,'#000000'],[1,'#ffffff']];
+                                    t.autocolorscale=false;
+                                    t.reversescale=false;
+                                }else if(t.type==='image'&&
+                                    !Array.isArray(t.z[0][0])){
+                                    t.type='heatmap';
+                                }
+                            }
+
+                            const host=node('div');
+                            Object.assign(host.style,{
+                                position:'fixed',left:'-10000px',top:'0',
+                                width:'100px',height:'64px'
+                            });
+                            card.append(host);
+
+                            try{
+                                await plotly.newPlot(host,[t],{
+                                    width:100,height:64,
+                                    margin:{l:0,r:0,b:0,t:0},
+                                    showlegend:false,
+                                    xaxis:{visible:false},
+                                    yaxis:{visible:false,autorange:'reversed',
+                                        scaleanchor:'x',scaleratio:1}
+                                },{staticPlot:true,displayModeBar:false});
+
+                                return await plotly.toImage(host,{
+                                    format:'png',width:100,height:64
+                                });
+                            }finally{
+                                plotly.purge(host);
+                                host.remove();
+                            }
+                        }
                     }catch(error){}
                 }
                 return null;
@@ -681,7 +740,11 @@
                         b.onclick=()=>openGroup(g.key).catch(error=>{status.textContent=error.message;});
                         rail.append(b);
                         previewFor(g).then(src=>{
-                            if(version!==st.version||!b.isConnected||!src)return;
+                            if(version!==st.version||!b.isConnected)return;
+                            if(!src){
+                                b.textContent='No preview';
+                                return;
+                            }
                             const img=node('img');img.src=src;img.alt='';
                             Object.assign(img.style,{
                                 maxWidth:'56px',maxHeight:'49px',
@@ -715,7 +778,8 @@
             const cd=ev.points?.[0]?.customdata;
             if(Array.isArray(cd)&&cd[0]==='pdi-rheed')openGroup(cd[1]).catch(error=>{status.textContent=error.message;});
         };
-        let lo=windowStart??Math.min(...groups.map(g=>g.start)),hi=windowEnd??Math.max(...groups.map(g=>g.end??g.start));
+        let lo=Math.min(windowStart??Infinity,...groups.map(g=>g.start)),
+            hi=Math.max(windowEnd??-Infinity,...groups.map(g=>g.end??g.start));
         if(hi<=lo){lo-=1000;hi+=1000;}
         const utc=RheedTimeline.localAxis(lo,hi);
         let standaloneTask=null;
@@ -6293,14 +6357,37 @@
                                 cell.append(target);
 
                                 try {
+                                    const original=/(?:^|[_-])original\.tiff?$/i
+                                        .test(file.split('/').pop()) &&
+                                        !/andre\.col/i.test(file);
+
                                     const traces=f.figure.data.map(t=>{
-                                        if(t.type==='image'&&
-                                           Array.isArray(t.z?.[0])&&
-                                           !Array.isArray(t.z[0][0])){
+                                        if(original && Array.isArray(t.z?.[0])){
+                                            const z=t.z.map(row=>row.map(pixel=>{
+                                                if(!Array.isArray(pixel))
+                                                    return pixel;
+                                                return 0.2126*pixel[0]+
+                                                    0.7152*pixel[1]+
+                                                    0.0722*pixel[2];
+                                            }));
+
                                             return {
                                                 type:'heatmap',
-                                                z:t.z,
-                                                colorscale:'Gray',
+                                                z,
+                                                colorscale:[[0,'#000000'],[1,'#ffffff']],
+                                                autocolorscale:false,
+                                                reversescale:false,
+                                                showscale:false,
+                                                zsmooth:false
+                                            };
+                                        }
+
+                                        if(t.type==='image' &&
+                                           Array.isArray(t.z?.[0]) &&
+                                           !Array.isArray(t.z[0][0])){
+                                            return {
+                                                ...t,
+                                                type:'heatmap',
                                                 showscale:false,
                                                 zsmooth:false
                                             };
@@ -6349,20 +6436,7 @@
                                         {responsive:false,displaylogo:false}
                                     );
 
-                                    target.style.filter='grayscale(1)';
 
-                                    const invert=node('button','Invert contrast');
-                                    invert.type='button';
-                                    let inverted=false;
-                                    invert.onclick=()=>{
-                                        inverted=!inverted;
-                                        target.style.filter=inverted
-                                            ?'grayscale(1) invert(1)'
-                                            :'grayscale(1)';
-                                        invert.textContent=inverted
-                                            ?'Normal contrast':'Invert contrast';
-                                    };
-                                    cell.append(invert);
 
                                     if(typeof ResizeObserver!=='undefined'){
                                         const observer=new ResizeObserver(()=>{

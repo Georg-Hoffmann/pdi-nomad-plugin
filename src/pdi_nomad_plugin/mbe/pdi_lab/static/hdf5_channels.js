@@ -520,6 +520,39 @@
         });
     }
 
+
+    function temperatureMenuItems(items,paths,defaults){
+        const usedPaths=new Set(paths);
+
+        const hotlip=c=>/(?:[_ -]?HL|[_ -]?hot[_ -]?lip)_PID_MV$/i
+            .test(c.name||'');
+
+        const key=c=>{
+            const m=String(c.name||'').match(/^(.+)_PID_MV$/i);
+            return m
+                ?m[1].replace(/(?:[_ -]?HL|[_ -]?hot[_ -]?lip)$/i,'').toLowerCase()
+                :c.path;
+        };
+
+        const usedKeys=new Set(items.filter(c=>
+            defaults.has(c.path)||usedPaths.has(c.path)
+        ).map(key));
+
+        const isUsed=c=>usedKeys.has(key(c));
+
+        const order=new Map();
+        items.forEach(c=>{
+            if(!order.has(key(c)))order.set(key(c),order.size);
+        });
+
+        const sorted=[...items].sort((a,b)=>
+            order.get(key(a))-order.get(key(b))||
+            Number(hotlip(a))-Number(hotlip(b))
+        );
+
+        return {items:sorted,isUsed};
+    }
+
     function defaultGrowthChannels(channels,cellTemperaturePaths=[]){
         const usedCells=new Set(cellTemperaturePaths);
 
@@ -1662,10 +1695,14 @@
                     let usedSection=details;
                     let standbySection=details;
 
+                    const menu=group.quantity==='Temperature'
+                        ?temperatureMenuItems(
+                            group.items,cellTemperaturePaths,defaults
+                        )
+                        :{items:group.items,isUsed:c=>defaults.has(c.path)};
+
                     if(group.quantity==='Temperature'){
-                        const count=group.items.filter(channel=>
-                            defaults.has(channel.path)
-                        ).length;
+                        const count=menu.items.filter(menu.isUsed).length;
 
                         const nested=node('div');
                         nested.style.paddingLeft='10px';
@@ -1688,8 +1725,8 @@
                         details.append(nested);
                     }
 
-                    for(const channel of group.items){
-                        const parent=defaults.has(channel.path)
+                    for(const channel of menu.items){
+                        const parent=menu.isUsed(channel)
                             ?usedSection:standbySection;
                         if(!channel.series){
                             const a=node('a',channel.name+' ↗');
@@ -1832,6 +1869,6 @@
     return {
         parseReference,references,files,addRheedGrowthOverlay,
         rawCategory,semanticCategory,
-        buildCatalog,grouped,quantity,physicalGroups,defaultGrowthChannels,layerCellTemperaturePaths,plotModel,archiveShutters,remainingFigures,show
+        buildCatalog,grouped,quantity,physicalGroups,defaultGrowthChannels,temperatureMenuItems,layerCellTemperaturePaths,plotModel,archiveShutters,remainingFigures,show
     };
 });
