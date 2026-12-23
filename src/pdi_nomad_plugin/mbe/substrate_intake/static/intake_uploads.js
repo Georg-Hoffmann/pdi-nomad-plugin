@@ -128,6 +128,9 @@
         const refreshButton = el('refreshUploadsButton');
         const createButton = el('createUploadButton');
         const unlockButton = el('unlockIntakeButton');
+        const cancelUnlockButton = el('cancelIntakeUnlockButton');
+        let unlockRequested = false;
+
 
         const enabled = options.enabled;
         const prefix = 'pdi-substrate-intake-v1:' + root.location.pathname;
@@ -174,8 +177,21 @@
             refreshButton.disabled = busy || saving;
             save.disabled = !canSave();
 
+            if (!locked || saving || busy) {
+                unlockRequested = false;
+            }
+
             unlockButton.hidden = !locked || saving;
             unlockButton.disabled = busy || saving;
+            unlockButton.textContent = unlockRequested
+                ? 'Confirm unlock'
+                : 'Unlock after checking NOMAD';
+
+            if (cancelUnlockButton) {
+                cancelUnlockButton.hidden =
+                    !locked || !unlockRequested || saving;
+                cancelUnlockButton.disabled = busy || saving;
+            }
         }
 
         function render(uploads, preferred) {
@@ -335,21 +351,60 @@
             });
 
             unlockButton.addEventListener('click', () => {
-                if (!locked || busy || saving) return;
+                const saveStatus = el('saveStatus');
 
-                if (!root.confirm(
-                    'Have you inspected NOMAD and verified the result ' +
-                    'of the previous write attempt? Unlock only after ' +
-                    'checking that another submission will not create duplicates.'
-                )) return;
+                if (!locked || busy || saving) {
+                    saveStatus.textContent =
+                        'Unlock unavailable while an operation is active.';
+                    return;
+                }
+
+                if (!unlockRequested) {
+                    unlockRequested = true;
+                    saveStatus.className = 'warning';
+                    saveStatus.style.color = '#b45309';
+                    saveStatus.textContent =
+                        'Confirm only after verifying the previous batch ' +
+                        'and all generated substrates in NOMAD. ' +
+                        'Do not submit the same batch again.';
+                    sync();
+                    return;
+                }
+
+                write(':pending-write', null);
+
+                if (read(':pending-write')) {
+                    saveStatus.className = 'warning';
+                    saveStatus.style.color = '#b00020';
+                    saveStatus.textContent =
+                        'Unlock failed: the stored write lock remains active.';
+                    return;
+                }
 
                 locked = false;
-                write(':pending-write', null);
+                unlockRequested = false;
                 sync();
 
-                el('saveStatus').textContent =
-                    'Write lock released after manual verification.';
+                saveStatus.className = 'small';
+                saveStatus.style.color = '#15803d';
+                saveStatus.textContent =
+                    'Write lock successfully released after manual ' +
+                    'verification. Reset the form before creating ' +
+                    'the next batch.';
             });
+
+            if (cancelUnlockButton) {
+                cancelUnlockButton.addEventListener('click', () => {
+                    unlockRequested = false;
+                    sync();
+
+                    const saveStatus = el('saveStatus');
+                    saveStatus.className = 'warning';
+                    saveStatus.style.color = '#b00020';
+                    saveStatus.textContent =
+                        'Unlock cancelled. Saving remains locked.';
+                });
+            }
 
             if (locked) {
                 el('saveStatus').textContent =

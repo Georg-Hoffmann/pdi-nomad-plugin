@@ -270,3 +270,76 @@ test('Verified successful save releases the write lock', async t => {
     assert.equal(c.canSave(), true);
     assert.equal(b.el('saveButton').disabled, false);
 });
+
+test('Manual unlock requires explicit confirmation', async t => {
+    let requests = 0;
+
+    const b = browser(t, async () => {
+        requests++;
+        return response({
+            data: [{upload_id: 'u1', published: false}],
+            pagination: {total: 1}
+        });
+    });
+
+    const first = b.controller();
+    await first.refresh();
+
+    const select = b.el('targetUpload');
+    select.value = 'u1';
+    select.handlers.change();
+
+    assert.equal(first.beginSave(), true);
+    first.finishSave(true);
+
+    const c = b.reload();
+    await c.refresh();
+
+    const unlock = b.el('unlockIntakeButton');
+    const cancel = b.el('cancelIntakeUnlockButton');
+    const status = b.el('saveStatus');
+    const before = requests;
+
+    assert.equal(c.canSave(), false);
+    assert.equal(c.canReset(), false);
+    assert.equal(unlock.hidden, false);
+
+    // First click requests confirmation without unlocking.
+    unlock.handlers.click();
+
+    assert.equal(unlock.textContent, 'Confirm unlock');
+    assert.equal(cancel.hidden, false);
+    assert.equal(c.canSave(), false);
+    assert.equal(c.canReset(), false);
+    assert.match(status.textContent, /Confirm only after/);
+
+    // Cancellation must preserve the write lock.
+    cancel.handlers.click();
+
+    assert.equal(c.canSave(), false);
+    assert.equal(c.canReset(), false);
+    assert.equal(cancel.hidden, true);
+    assert.match(status.textContent, /Unlock cancelled/);
+
+    // Explicit confirmation releases the lock.
+    unlock.handlers.click();
+    unlock.handlers.click();
+
+    assert.equal(c.canSave(), true);
+    assert.equal(c.canReset(), true);
+    assert.equal(unlock.hidden, true);
+    assert.equal(cancel.hidden, true);
+    assert.equal(status.style.color, '#15803d');
+    assert.match(status.textContent, /successfully released/);
+
+    // Unlock must not perform any NOMAD API requests.
+    assert.equal(requests, before);
+
+    // Reload must not restore the released lock.
+    const reloaded = b.reload();
+    await reloaded.refresh();
+
+    assert.equal(reloaded.canSave(), true);
+    assert.equal(reloaded.canReset(), true);
+    assert.equal(b.el('unlockIntakeButton').hidden, true);
+});

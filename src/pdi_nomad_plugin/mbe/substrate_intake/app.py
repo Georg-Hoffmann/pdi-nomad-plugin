@@ -1188,10 +1188,7 @@ async def index():
                                 text-decoration:none;">
                             Create new upload
                         </a>
-                        <button id="unlockIntakeButton"
-                            type="button" class="secondary" hidden>
-                            Unlock after checking NOMAD
-                        </button>
+
                     </div>
 
                     <p id="uploadStatus" class="small">
@@ -1256,13 +1253,25 @@ async def index():
                     <p id="saveStatus" class="small">
                         Select an unpublished upload. Staging storage is checked before saving.
                     </p>
+
+                    <div style="margin-top:8px;">
+                        <button id="unlockIntakeButton"
+                            type="button" class="secondary" hidden>
+                            Unlock after checking NOMAD
+                        </button>
+                        <button id="cancelIntakeUnlockButton"
+                            type="button" class="secondary" hidden>
+                            Cancel
+                        </button>
+                    </div>
+
                 </div>
 
             </div>
         </div>
         <script src="static/intake_reference_catalog.js?v=1"></script>
         <script src="static/intake_reference.js?v=reference-filter-1"></script>
-        <script src="static/intake_uploads.js?v=clear-form-2"></script>
+        <script src="static/intake_uploads.js?v=unlock-recovery-1"></script>
         <script src="static/ocr/tesseract.min.js?v=7"></script>
         <script src="static/intake_box_ocr.js?v=8"></script>
         <script src="../pdi-lab/static/pdi_write_feedback.js"></script>
